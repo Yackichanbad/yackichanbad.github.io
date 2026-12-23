@@ -1,6 +1,6 @@
 // Tests the studio engine in a real Chrome, with its output looped back into the microphone.
 // Requires pulseaudio, pactl and Chrome (CHROME_PATH). Linux only.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import puppeteer from 'puppeteer-core'
 import { createServer } from 'vite'
 
@@ -11,6 +11,11 @@ const modules = [
 ]
 pactl('set-default-sink', 'melo_loop')
 pactl('set-default-source', 'melo_mic')
+// Every real microphone has a little noise. The engine relies on it to notice gaps in the signal.
+const noise = spawn('pacat', ['--device=melo_loop', '--rate=48000', '--channels=2', '--format=s16le'])
+noise.stdin.on('error', () => {}) // Closing it at the end is not a failure.
+const hiss = Buffer.from(Int16Array.from({ length: 96000 }, () => (Math.random() < 0.5 ? -4 : 4)).buffer)
+const hissTimer = setInterval(() => noise.stdin.writableLength < hiss.length && noise.stdin.write(hiss), 200)
 const server = await createServer({ server: { port: 4181 }, logLevel: 'error', optimizeDeps: { include: ['mediabunny', '@mediabunny/mp3-encoder', '@mediabunny/flac-encoder', 'fflate'] } })
 await server.listen()
 const browser = await puppeteer.launch({
@@ -225,6 +230,8 @@ try {
   check(loop.min >= 0.99 && loop.max <= 1.61 && loop.wraps >= 2 && loop.playing, 'looping stays inside the loop')
   check(loop.stopped, 'playback stops at the end of the song')
 } finally {
+  clearInterval(hissTimer)
+  noise.kill()
   await browser.close()
   await server.close()
   for (const m of modules.reverse()) pactl('unload-module', m)

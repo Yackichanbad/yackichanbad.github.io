@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { cutSlips } from '../src/audio/microphone'
 import { packProject, unpackProject } from '../src/studio/archive'
 import * as edit from '../src/studio/edit'
 import { History } from '../src/studio/history'
+import { VOICE_PRESETS } from '../src/studio/presets'
+import { loudestChannel, splitPasses, suggestOutput } from '../src/studio/studio'
 import { clipEnd, isAudible, newProject, parseProject, snapTime, type Project } from '../src/studio/model'
 
 const asset = { id: 'a', name: 'Guitar', type: 'audio/wav', duration: 10 }
@@ -130,5 +133,72 @@ describe('project files', () => {
     expect(clean.tempo).toBe(300)
     expect(clean.tracks[0].gain).toBe(1)
     expect(layout(clean)).toEqual([[4, 2, 1], [5, 2, 4]])
+  })
+})
+
+describe('takes', () => {
+  const session = { start: 2, latency: 0.1 }
+
+  it('makes one take per loop, all from the same recording', () => {
+    const passes = splitPasses({ ...session, loop: { start: 2, end: 4 } }, 5.1)
+    expect(passes.map((p) => [p.start, +p.offset.toFixed(6), +p.duration.toFixed(6)])).toEqual([[2, 0.1, 2], [2, 2.1, 2], [2, 4.1, 1]])
+    expect(splitPasses({ ...session, loop: { start: 2, end: 4 } }, 4.2)).toHaveLength(2)
+    expect(splitPasses({ ...session, loop: null }, 5.1)).toHaveLength(1)
+    expect(splitPasses({ ...session, loop: null }, 0.1)).toHaveLength(0)
+  })
+
+  it('combines the best parts of several takes', () => {
+    let p = edit.addAsset(edit.addTrack(newProject()), asset)
+    const id = p.tracks[0].id
+    p = edit.addTakes(p, id, [{ assetId: 'a', start: 1, offset: 0, duration: 4 }, { assetId: 'a', start: 1, offset: 5, duration: 4 }])
+    expect(p.tracks[0].takes.map((t) => t.name)).toEqual(['Take 1', 'Take 2'])
+    expect(layout(p)).toEqual([[1, 5, 4]])
+    p = edit.useTake(p, id, p.tracks[0].takes[0].id, 2, 3)
+    expect(layout(p)).toEqual([[1, 5, 1], [2, 1, 1], [3, 7, 2]])
+    p = edit.removeTake(p, id, p.tracks[0].takes[0].id)
+    expect(layout(p)).toHaveLength(3)
+    p = edit.addTakes(p, id, [{ assetId: 'a', start: 1, offset: 0, duration: 4 }])
+    expect(p.tracks[0].takes.map((t) => t.name)).toEqual(['Take 2', 'Take 3'])
+    expect(parseProject(JSON.parse(JSON.stringify(p)))).toEqual(p)
+  })
+})
+
+describe('gaps inserted by the browser', () => {
+  it('are removed, except one from before the recording', () => {
+    const samples = Float32Array.from([1, 2, 0, 0, 3, 4, 0, 5])
+    const slips = [{ frame: 98, frames: 3 }, { frame: 102, frames: 2 }, { frame: 106, frames: 1 }, { frame: 200, frames: 4 }]
+    expect([...cutSlips(samples, slips, 100)]).toEqual([1, 2, 3, 4, 5])
+    expect(cutSlips(samples, [], 100)).toBe(samples)
+  })
+})
+
+describe('voice presets', () => {
+  it('only hold values a project file accepts', () => {
+    for (const { effects } of VOICE_PRESETS) {
+      const p = edit.addTrack(newProject())
+      p.tracks[0].effects = effects
+      expect(parseProject(JSON.parse(JSON.stringify(p))).tracks[0].effects).toEqual(effects)
+    }
+  })
+})
+
+describe('audio devices', () => {
+  const usb = { id: 'i', name: 'USB mic', group: 'usb' }
+  const outputs = [
+    { id: 'default', name: 'Default', group: 'laptop' },
+    { id: 'laptop', name: 'Speakers', group: 'laptop' },
+    { id: 'usb-out', name: 'USB mic headphones', group: 'usb' },
+  ]
+
+  it('suggests the headphone output of the microphone, unless already in use', () => {
+    expect(suggestOutput(usb, outputs, '')?.id).toBe('usb-out')
+    expect(suggestOutput(usb, outputs, 'usb-out')).toBeNull()
+    expect(suggestOutput({ ...usb, group: 'other' }, outputs, '')).toBeNull()
+  })
+
+  it('finds the channel in use, but does not guess', () => {
+    expect(loudestChannel([0.001, 0.3])).toBe(1)
+    expect(loudestChannel([0.2, 0.3])).toBeNull()
+    expect(loudestChannel([0, 0.002])).toBeNull()
   })
 })

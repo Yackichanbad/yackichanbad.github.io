@@ -26,7 +26,21 @@ export interface Clip {
   fadeOut: number
 }
 
+/** Every pass recorded on a track is kept here, so that the best moments can be combined later. */
+export interface Take {
+  id: string
+  name: string
+  assetId: string
+  start: number
+  offset: number
+  duration: number
+}
+
 export interface Effects {
+  gate: { on: boolean; thresholdDb: number; releaseMs: number }
+  /** Tames harsh "s" sounds; `amount` goes from 0 to 1. */
+  deEsser: { on: boolean; amount: number }
+  delay: { on: boolean; seconds: number; feedback: number; mix: number }
   eq: { on: boolean; lowCutHz: number; lowDb: number; midDb: number; midHz: number; highDb: number }
   compressor: { on: boolean; thresholdDb: number; ratio: number; attackMs: number; releaseMs: number; makeupDb: number }
   /** Amount sent to the shared reverb, 0 to 1. */
@@ -45,6 +59,7 @@ export interface Track {
   effects: Effects
   /** Sorted by start, never overlapping. */
   clips: Clip[]
+  takes: Take[]
 }
 
 export interface Project {
@@ -63,6 +78,9 @@ export const newId = () => crypto.randomUUID()
 
 export function defaultEffects(): Effects {
   return {
+    gate: { on: false, thresholdDb: -50, releaseMs: 150 },
+    deEsser: { on: false, amount: 0.5 },
+    delay: { on: false, seconds: 0.25, feedback: 0.3, mix: 0.2 },
     eq: { on: false, lowCutHz: 0, lowDb: 0, midDb: 0, midHz: 1000, highDb: 0 },
     compressor: { on: false, thresholdDb: -18, ratio: 3, attackMs: 10, releaseMs: 150, makeupDb: 0 },
     reverb: 0,
@@ -70,7 +88,7 @@ export function defaultEffects(): Effects {
 }
 
 export function newTrack(name: string, color = 0): Track {
-  return { id: newId(), name, color, gain: 1, pan: 0, muted: false, solo: false, effects: defaultEffects(), clips: [] }
+  return { id: newId(), name, color, gain: 1, pan: 0, muted: false, solo: false, effects: defaultEffects(), clips: [], takes: [] }
 }
 
 export function newProject(name = 'Untitled'): Project {
@@ -152,18 +170,12 @@ export function parseProject(data: unknown): Project {
       const t = object(raw, 'track')
       const clips = list(t.clips).map((rawClip): Clip => {
         const c = object(rawClip, 'clip')
-        const assetId = identifier(c.assetId)
-        const asset = assets[assetId]
-        if (!asset) throw new Error('The project file is damaged: a clip refers to missing audio.')
-        const offset = number(c.offset, 0, asset.duration, 0)
-        const duration = number(c.duration, 0, asset.duration - offset, 0)
+        const where = placement(c, assets)
+        const { duration } = where
         const fadeIn = number(c.fadeIn, 0, duration, 0)
         return {
           id: unique(c.id),
-          assetId,
-          start: number(c.start, 0, MAX_DURATION, 0),
-          offset,
-          duration,
+          ...where,
           gain: number(c.gain, 0, 4, 1),
           fadeIn,
           fadeOut: number(c.fadeOut, 0, duration - fadeIn, 0),
@@ -179,6 +191,10 @@ export function parseProject(data: unknown): Project {
         muted: t.muted === true,
         solo: t.solo === true,
         effects: parseEffects(t.effects),
+        takes: list(t.takes).map((rawTake): Take => {
+          const k = object(rawTake, 'take')
+          return { id: unique(k.id), name: text(k.name, 'Take'), ...placement(k, assets) }
+        }),
         // Guarantee the no-overlap rule even if the file breaks it.
         clips: sorted.flatMap((c, i) => {
           const next = sorted[i + 1]
@@ -199,12 +215,40 @@ export function fitFades(c: Clip): Clip {
   return { ...c, fadeIn: c.fadeIn * k, fadeOut: c.fadeOut * k }
 }
 
+function placement(raw: Record<string, unknown>, assets: Record<string, Asset>) {
+  const assetId = identifier(raw.assetId)
+  const asset = assets[assetId]
+  if (!asset) throw new Error('The project file is damaged: a clip refers to missing audio.')
+  const offset = number(raw.offset, 0, asset.duration, 0)
+  return {
+    assetId,
+    start: number(raw.start, 0, MAX_DURATION, 0),
+    offset,
+    duration: number(raw.duration, 0, asset.duration - offset, 0),
+  }
+}
+
 function parseEffects(raw: unknown): Effects {
   const d = defaultEffects()
   const e = object(raw ?? {}, 'effects')
   const eq = object(e.eq ?? {}, 'eq')
   const c = object(e.compressor ?? {}, 'compressor')
+  const gate = object(e.gate ?? {}, 'gate')
+  const deEsser = object(e.deEsser ?? {}, 'de-esser')
+  const delay = object(e.delay ?? {}, 'delay')
   return {
+    gate: {
+      on: gate.on === true,
+      thresholdDb: number(gate.thresholdDb, -90, 0, d.gate.thresholdDb),
+      releaseMs: number(gate.releaseMs, 5, 2000, d.gate.releaseMs),
+    },
+    deEsser: { on: deEsser.on === true, amount: number(deEsser.amount, 0, 1, d.deEsser.amount) },
+    delay: {
+      on: delay.on === true,
+      seconds: number(delay.seconds, 0.02, 2, d.delay.seconds),
+      feedback: number(delay.feedback, 0, 0.9, d.delay.feedback),
+      mix: number(delay.mix, 0, 1, d.delay.mix),
+    },
     eq: {
       on: eq.on === true,
       lowCutHz: number(eq.lowCutHz, 0, 1000, d.eq.lowCutHz),

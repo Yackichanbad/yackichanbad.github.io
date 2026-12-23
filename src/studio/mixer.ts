@@ -91,16 +91,21 @@ export class Mixer {
     const fader = ctx.createGain()
     const send = ctx.createGain()
     const meter = this.analyser()
+    const echo = ctx.createDelay(2)
+    const feedback = ctx.createGain()
+    const echoMix = ctx.createGain()
 
     input.connect(lowCut).connect(low).connect(mid).connect(high).connect(compressor).connect(split)
     split.connect(left, 0).connect(merge, 0, 0)
     split.connect(right, 1).connect(merge, 0, 1)
     merge.connect(fader).connect(this.bus)
+    merge.connect(echo).connect(echoMix).connect(fader)
+    echo.connect(feedback).connect(echo)
     fader.connect(send).connect(this.reverb)
     fader.connect(meter)
 
     const apply = (p: Project, t: Track, smooth: boolean) => {
-      const { eq, compressor: c, reverb } = t.effects
+      const { eq, compressor: c, reverb, gate, deEsser, delay } = t.effects
       const param = (name: string) => compressor.parameters.get(name)!
       this.set(fader.gain, isAudible(p, t) ? t.gain : 0, smooth)
       this.set(left.gain, t.pan > 0 ? Math.cos((t.pan * Math.PI) / 2) : 1, smooth)
@@ -117,10 +122,17 @@ export class Mixer {
       param('attack').value = c.attackMs / 1000
       param('release').value = c.releaseMs / 1000
       param('makeup').value = c.makeupDb
+      param('gateOn').value = gate.on ? 1 : 0
+      param('gateThreshold').value = gate.thresholdDb
+      param('gateRelease').value = gate.releaseMs / 1000
+      param('deEss').value = deEsser.on ? deEsser.amount : 0
+      this.set(echo.delayTime, delay.seconds, smooth)
+      this.set(feedback.gain, delay.on ? delay.feedback : 0, smooth)
+      this.set(echoMix.gain, delay.on ? delay.mix : 0, smooth)
     }
     return {
       input, apply, meter,
-      nodes: [input, lowCut, low, mid, high, compressor, split, left, right, merge, fader, send],
+      nodes: [input, lowCut, low, mid, high, compressor, split, left, right, merge, fader, send, echo, feedback, echoMix],
     }
   }
 
@@ -148,7 +160,14 @@ export class Mixer {
   }
 }
 
-export const reverbTail = (p: Project) => (p.tracks.some((t) => t.effects.reverb > 0) ? REVERB_SECONDS : 0)
+/** Time for echoes and reverb to die away after the last clip. */
+export function effectsTail(p: Project): number {
+  const tails = p.tracks.map(({ effects: { delay, reverb } }) => {
+    const repeats = delay.feedback > 0 ? Math.ceil(Math.log(0.001) / Math.log(delay.feedback)) : 1
+    return (delay.on && delay.mix > 0 ? Math.min(10, delay.seconds * repeats) : 0) + (reverb > 0 ? REVERB_SECONDS : 0)
+  })
+  return Math.max(0, ...tails)
+}
 
 /** Synthetic room: decaying noise that gets darker with time. Seeded, so exports are repeatable. */
 function makeImpulse(ctx: BaseAudioContext): AudioBuffer {

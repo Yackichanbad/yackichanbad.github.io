@@ -1,6 +1,6 @@
 import {
   clipEnd, fitFades, MAX_TRACKS, MIN_CLIP, newId, newTrack,
-  type Asset, type Clip, type Project, type Track,
+  type Asset, type Clip, type Project, type Take, type Track,
 } from './model'
 
 /** Every function returns a new project and leaves its input untouched, which makes undo trivial. */
@@ -167,4 +167,43 @@ export function updateClip(p: Project, clipId: string, change: Partial<Pick<Clip
   next.fadeIn = Math.min(Math.max(0, next.fadeIn), clip.duration - (change.fadeOut === undefined ? clip.fadeOut : 0))
   next.fadeOut = Math.min(Math.max(0, next.fadeOut), clip.duration - next.fadeIn)
   return mapTrack(p, track.id, (t) => ({ ...t, clips: t.clips.map((c) => (c === clip ? next : c)) }))
+}
+
+/** Just long enough to avoid a click where two takes meet. */
+const SEAM = 0.004
+
+/** Keeps new takes on a track and plays one of them, the last by default. */
+export function addTakes(p: Project, trackId: string, takes: Omit<Take, 'id' | 'name'>[], play = takes.length - 1): Project {
+  const existing = p.tracks.find((t) => t.id === trackId)?.takes ?? []
+  const used = Math.max(0, ...existing.map((t) => Number(/^Take (\d+)$/.exec(t.name)?.[1] ?? 0)))
+  const added = takes.map((t, i): Take => ({ ...t, id: newId(), name: `Take ${used + i + 1}` }))
+  const next = mapTrack(p, trackId, (t) => ({ ...t, takes: [...t.takes, ...added] }))
+  const chosen = added[play]
+  return chosen ? useTake(next, trackId, chosen.id) : next
+}
+
+/** Plays a take on the track, entirely or between two points: this is how a best-of is built. */
+export function useTake(p: Project, trackId: string, takeId: string, from = 0, to = Infinity): Project {
+  const take = p.tracks.find((t) => t.id === trackId)?.takes.find((t) => t.id === takeId)
+  if (!take) throw new Error('Unknown take.')
+  const start = Math.max(from, take.start)
+  const end = Math.min(to, take.start + take.duration)
+  if (end - start < MIN_CLIP) return p
+  return addClip(p, trackId, {
+    assetId: take.assetId,
+    start,
+    offset: take.offset + (start - take.start),
+    duration: end - start,
+    fadeIn: start > take.start ? SEAM : 0,
+    fadeOut: end < take.start + take.duration ? SEAM : 0,
+  })
+}
+
+export function renameTake(p: Project, trackId: string, takeId: string, name: string): Project {
+  return mapTrack(p, trackId, (t) => ({ ...t, takes: t.takes.map((k) => (k.id === takeId ? { ...k, name } : k)) }))
+}
+
+/** Forgets a take. Parts of it already used on the track stay there. */
+export function removeTake(p: Project, trackId: string, takeId: string): Project {
+  return mapTrack(p, trackId, (t) => ({ ...t, takes: t.takes.filter((k) => k.id !== takeId) }))
 }

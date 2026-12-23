@@ -26,7 +26,10 @@ export interface Verification {
   passed: boolean
 }
 
-/** Plays test sweeps and returns the delay of each one that came back through the microphone. */
+/**
+ * Plays test sweeps and returns the delay of each one that came back through the microphone,
+ * without the delay the browser has added since the microphone was opened (`mic.slipped`).
+ */
 async function measureLags(mic: Microphone, count: number): Promise<number[]> {
   const { ctx } = mic
   const sr = ctx.sampleRate
@@ -44,9 +47,9 @@ async function measureLags(mic: Microphone, count: number): Promise<number[]> {
   source.buffer = buffer
   source.connect(volume).connect(ctx.destination)
   source.start(start / sr)
-  const { samples } = await capture
+  const { samples, slippedBefore } = await capture
   const matches = Array.from({ length: count }, (_, i) => findProbe(samples, probe, i * spacing, maxLag))
-  return matches.filter((m) => m.confidence >= MIN_CONFIDENCE).map((m) => (m.lag / sr) * 1000)
+  return matches.filter((m) => m.confidence >= MIN_CONFIDENCE).map((m) => ((m.lag - slippedBefore) / sr) * 1000)
 }
 
 /**
@@ -70,14 +73,17 @@ export async function calibrate(mic: Microphone): Promise<Measurement> {
       `Test signal not picked up clearly (${lags.length} of ${sent}). Turn up the volume and move the headphones or speaker closer to the microphone.`,
     )
   }
-  return { latencyMs: median(lags), spreadMs: spread(lags), detected: lags.length, sent }
+  return { latencyMs: median(lags) + slippedMs(mic), spreadMs: spread(lags), detected: lags.length, sent }
 }
+
+const slippedMs = (mic: Microphone) => (mic.slipped / mic.ctx.sampleRate) * 1000
 
 const spread = (lags: number[]) => (lags.length ? Math.max(...lags) - Math.min(...lags) : 0)
 
 /** Repeats the measurement and reports what is left once `latencyMs` is compensated. */
 export async function verify(mic: Microphone, latencyMs: number, count = 20): Promise<Verification> {
-  const errors = (await measureLags(mic, count)).map((l) => l - latencyMs)
+  const expected = latencyMs - slippedMs(mic)
+  const errors = (await measureLags(mic, count)).map((l) => l - expected)
   if (!errors.length) throw new Error('No test signal detected. Check the volume and the microphone.')
   const maxErrorMs = Math.max(...errors.map(Math.abs))
   return {

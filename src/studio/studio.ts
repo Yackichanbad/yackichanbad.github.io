@@ -1,16 +1,16 @@
 import { calibrate, verify, type Measurement, type Verification } from '../audio/calibration'
-import { concat, Microphone } from '../audio/microphone'
+import { concat, Microphone, type InputChannel } from '../audio/microphone'
 import { encodeWav } from '../audio/wav'
 import { packProject, PROJECT_EXTENSION, unpackProject, usedAssets, zipFiles } from './archive'
 import { decodeAudio, encodeAudio, EXPORT_FORMATS, type ExportFormat } from './codecs'
 import * as edits from './edit'
 import { History } from './history'
-import { Mixer, reverbTail } from './mixer'
+import { Mixer, effectsTail } from './mixer'
 import { MIN_CLIP, newId, newProject, newTrack, parseProject, projectDuration, type Asset, type Project } from './model'
 import { appendPeaks, computePeaks, type Peaks } from './peaks'
 import { scheduleTrack } from './schedule'
 import { Storage, type ProjectSummary, type RecordingSession } from './storage'
-import { Transport } from './transport'
+import { MIN_LOOP, Transport } from './transport'
 
 const SAVE_DELAY_MS = 400
 
@@ -25,10 +25,33 @@ export interface StudioState {
   saving: 'saved' | 'saving' | 'failed'
   /** Last background problem to show, such as a full disk. */
   problem: string | null
+  /** Audio devices. Browsers hide their names until the microphone has been allowed once. */
+  inputs: AudioDevice[]
+  outputs: AudioDevice[]
+  /** Name of the open microphone, or null. */
   microphone: string | null
+  /** How many channels it has, and the one being recorded (null: all of them, mixed). */
+  inputChannels: number
+  inputChannel: InputChannel
+  /** Chosen output device, or '' for the default one. */
+  outputId: string
+  /**
+   * Set when the sound leaves through another device than the microphone, although the microphone has
+   * an output of its own. Two devices have two clocks that slowly drift apart: suggest this output.
+   */
+  suggestedOutput: AudioDevice | null
   calibration: Measurement | null
+  /** Track through which the singer hears the microphone, or null. */
+  monitoringTrackId: string | null
   /** Takes rescued from an interrupted session when the project was opened. */
   recovered: number
+}
+
+export interface AudioDevice {
+  id: string
+  name: string
+  /** The same for the input and the output of one physical device, where the browser knows. */
+  group: string
 }
 
 export interface ImportResult {
@@ -49,9 +72,11 @@ export class Studio {
   private saveQueue: Promise<void> = Promise.resolve()
   private releaseLock: () => void = () => {}
   private mic: Microphone | null = null
+  private slippedAtCalibration = 0
   private stopTake: (() => void) | null = null
   private take: Promise<void> | null = null
   private livePeaks: number[] = []
+  private monitor: AudioNode | null = null
   private readonly transport: Transport
   private current: StudioState
 
@@ -72,11 +97,20 @@ export class Studio {
       canRedo: false,
       saving: 'saved',
       problem: null,
+      inputs: [],
+      outputs: [],
       microphone: null,
+      inputChannels: 0,
+      inputChannel: null,
+      outputId: '',
+      suggestedOutput: null,
       calibration: null,
+      monitoringTrackId: null,
       recovered: 0,
     }
     document.addEventListener('visibilitychange', this.onHide)
+    navigator.mediaDevices?.addEventListener('devicechange', this.listDevices)
+    void this.listDevices()
   }
 
   /** Starts the studio with a new, empty project. */
@@ -94,6 +128,7 @@ export class Studio {
     await this.stop()
     await this.flush()
     document.removeEventListener('visibilitychange', this.onHide)
+    navigator.mediaDevices?.removeEventListener('devicechange', this.listDevices)
     this.mic?.close()
     this.releaseLock()
     await this.ctx.close()
@@ -153,6 +188,8 @@ export class Studio {
   private projectChanged() {
     const { project } = this
     if (project !== this.current.project) {
+      const { monitoringTrackId } = this.current
+      if (monitoringTrackId && !project.tracks.some((t) => t.id === monitoringTrackId)) this.setMonitoring(null)
       this.mixer.update(project)
       this.transport.update(project)
       this.scheduleSave()
@@ -219,21 +256,116 @@ export class Studio {
 
   // --- Microphone ------------------------------------------------------------------------------
 
-  async openMicrophone(deviceId?: string, onLevel?: (peak: number) => void) {
+  async openMicrophone(deviceId?: string) {
     this.refuseWhileRecording()
+    this.closeMicrophone()
+    await this.ctx.resume()
+    const mic = await Microphone.open(this.ctx, deviceId)
+    this.mic = mic
+    mic.onLost = () => {
+      if (this.mic !== mic) return
+      this.closeMicrophone() // Ends the take in progress, which is kept.
+      this.set({ problem: 'The microphone was disconnected.' })
+    }
+    this.set({ microphone: mic.track.label || 'Microphone', inputChannels: mic.channels, inputChannel: null })
+    await this.listDevices()
+  }
+
+  closeMicrophone() {
     this.mic?.close()
     this.mic = null
-    this.set({ microphone: null, calibration: null })
-    await this.ctx.resume()
-    this.mic = await Microphone.open(this.ctx, deviceId)
-    if (onLevel) this.mic.onLevel = onLevel
-    this.set({ microphone: this.mic.track.label || 'Microphone' })
+    this.monitor = null
+    this.set({ microphone: null, inputChannels: 0, inputChannel: null, calibration: null, monitoringTrackId: null })
+  }
+
+  /** Audio interfaces carry the microphone and the instrument on separate channels: pick one. */
+  setInputChannel(inputChannel: InputChannel) {
+    this.refuseWhileRecording()
+    this.requireMic().selectChannel(inputChannel)
+    this.set({ inputChannel })
+  }
+
+  /** Peak level of one channel of the microphone, to help find the right one. */
+  inputLevel(channel: number): number {
+    return this.mic?.level(channel) ?? 0
+  }
+
+  /**
+   * Listens while the musician plays or sings, then picks the channel that is clearly the loudest.
+   * Returns false, and changes nothing, when none stands out.
+   */
+  async detectInputChannel(seconds = 3): Promise<boolean> {
+    const mic = this.requireMic()
+    const peaks = Array.from({ length: mic.channels }, () => 0)
+    for (const end = performance.now() + seconds * 1000; performance.now() < end; ) {
+      peaks.forEach((peak, i) => (peaks[i] = Math.max(peak, mic.level(i))))
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    const channel = loudestChannel(peaks)
+    if (channel === null || mic !== this.mic) return false
+    this.setInputChannel(channel)
+    return true
+  }
+
+  /** Facts about the audio device, for a latency report. Latencies are in seconds. */
+  get audioInfo() {
+    const { sampleRate, baseLatency, outputLatency } = this.ctx
+    return { sampleRate, baseLatency, outputLatency: outputLatency || 0 }
+  }
+
+  /** Whether this browser lets a page choose where the sound goes. */
+  readonly canChooseOutput = 'setSinkId' in AudioContext.prototype
+
+  /** Sends the sound to a device, or to the default one with ''. Calibrate again afterwards. */
+  async setOutput(outputId: string) {
+    this.refuseWhileRecording()
+    if (!this.canChooseOutput) throw new Error('This browser always plays through the default output of the computer.')
+    await this.stop()
+    await (this.ctx as AudioContext & { setSinkId(id: string): Promise<void> }).setSinkId(outputId)
+    this.set({ outputId, calibration: null })
+    await this.listDevices()
+  }
+
+  private listDevices = async () => {
+    const all = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []
+    const of = (kind: MediaDeviceKind, label: string) =>
+      all.filter((d) => d.kind === kind && d.deviceId).map((d, i) => ({ id: d.deviceId, name: d.label || `${label} ${i + 1}`, group: d.groupId }))
+    const inputs = of('audioinput', 'Microphone')
+    const outputs = of('audiooutput', 'Output')
+    const microphone = inputs.find((d) => d.id === this.mic?.track.getSettings().deviceId)
+    this.set({ inputs, outputs, suggestedOutput: suggestOutput(microphone, outputs, this.current.outputId) })
+  }
+
+  /**
+   * Plays the microphone back through the effects of a track. The delay is that of the browser,
+   * often noticeable (see `monitoringDelayMs`): offer it as an option, and only with headphones.
+   */
+  setMonitoring(trackId: string | null) {
+    const { source } = this.requireMic()
+    if (this.monitor) source.disconnect(this.monitor)
+    this.monitor = trackId === null ? null : this.mixer.input(trackId)
+    if (this.monitor) source.connect(this.monitor)
+    this.set({ monitoringTrackId: trackId })
+  }
+
+  /** What singers would hear between their voice and its return in the headphones. */
+  get monitoringDelayMs(): number | null {
+    return this.mic && this.latencyMs(this.mic)
+  }
+
+  private latencyMs(mic: Microphone): number {
+    const { calibration } = this.current
+    if (!calibration) return mic.reportedLatencyMs
+    return calibration.latencyMs + ((mic.slipped - this.slippedAtCalibration) / this.ctx.sampleRate) * 1000
   }
 
   async calibrate(): Promise<Measurement> {
     this.refuseWhileRecording()
     await this.stop()
-    const calibration = await calibrate(this.requireMic())
+    if (this.monitor) this.setMonitoring(null) // It would feed the test signal back.
+    const mic = this.requireMic()
+    const calibration = await calibrate(mic)
+    this.slippedAtCalibration = mic.slipped
     this.set({ calibration })
     return calibration
   }
@@ -242,23 +374,31 @@ export class Studio {
     this.refuseWhileRecording()
     if (!this.current.calibration) throw new Error('Calibrate first.')
     await this.stop()
-    return verify(this.requireMic(), this.current.calibration.latencyMs)
+    if (this.monitor) this.setMonitoring(null)
+    const mic = this.requireMic()
+    return verify(mic, this.latencyMs(mic))
   }
 
   /**
-   * Records on a track from the current position, over the rest of the song. Resolves once the
-   * recording has started; `stop()` ends the take and puts it on the timeline.
+   * Records on a track from the current position. What the track already holds stays silent.
+   * With the loop on, each pass becomes a separate take. Resolves once the recording has started;
+   * `stop()` ends it, keeps every take and plays the last complete one.
    */
   async record(trackId: string, options: { countInBars?: number } = {}) {
     this.refuseWhileRecording()
     const mic = this.requireMic()
     if (!this.project.tracks.some((t) => t.id === trackId)) throw new Error('Unknown track.')
     await this.ctx.resume()
-    const from = this.transport.stop()
+    const { loop } = this.project
+    const looping = loop.on && loop.end - loop.start >= MIN_LOOP
+    const from = looping ? loop.start : this.transport.stop()
+    this.transport.stop()
     const sr = this.ctx.sampleRate
-    const latency = (this.current.calibration?.latencyMs ?? mic.reportedLatencyMs) / 1000
+    const latency = this.latencyMs(mic) / 1000
+    const { slipped } = mic
     const session: RecordingSession = {
       id: newId(), projectId: this.project.id, trackId, sampleRate: sr, start: from, latency,
+      loop: looping ? { start: loop.start, end: loop.end } : null,
     }
     this.livePeaks = []
     this.set({ recordingTrackId: trackId, playing: true })
@@ -271,7 +411,8 @@ export class Studio {
 
     const at = this.transport.play(this.project, from, {
       metronome: this.current.metronome,
-      loop: false,
+      loop: looping,
+      silentTrackId: trackId,
       countIn: Math.round((options.countInBars ?? 0) * this.project.beatsPerBar),
       openEnded: true,
     })
@@ -297,15 +438,16 @@ export class Studio {
       this.stopTake = null
       this.transport.stop()
       // The last notes are still on their way in: wait for them.
-      mic.stop(Math.round((Math.max(this.ctx.currentTime, at) + latency) * sr))
+      mic.stop(Math.round((Math.max(this.ctx.currentTime, at) + this.latencyMs(mic) / 1000) * sr))
     }
     this.take = (async () => {
       try {
-        const { samples, missing } = await capture
+        const { samples, missing, slippedBefore } = await capture
         write()
         await writes
         if (missing > sr / 100) this.set({ problem: 'The microphone signal dropped out during this take.' })
-        await this.keepTake(session, samples)
+        // The delay may have grown during the count-in.
+        await this.keepTake({ ...session, latency: latency + (slippedBefore - slipped) / sr }, samples)
       } catch (e) {
         this.fail(e)
       } finally {
@@ -324,17 +466,19 @@ export class Studio {
    */
   private async keepTake(session: RecordingSession, samples: Float32Array) {
     const duration = samples.length / session.sampleRate
-    if (duration - session.latency >= MIN_CLIP) {
-      const number = Object.values(this.project.assets).filter((a) => a.name.startsWith('Take ')).length + 1
+    const passes = splitPasses(session, duration)
+    if (passes.length) {
       const file = new Blob([encodeWav([samples], session.sampleRate, 32)], { type: 'audio/wav' })
-      const asset = await this.storeAsset(file, `Take ${number}`)
+      const asset = await this.storeAsset(file, 'Recording')
       this.edit((p) => {
         const exists = p.tracks.some((t) => t.id === session.trackId)
         const track = exists ? null : newTrack('Recovered take', p.tracks.length)
         const next = edits.addAsset(track ? edits.addTrack(p, track) : p, asset)
-        return edits.addClip(next, track?.id ?? session.trackId, {
-          assetId: asset.id, start: session.start, offset: session.latency,
-        })
+        const takes = passes.map((pass) => ({ ...pass, assetId: asset.id }))
+        // An unfinished last pass is kept as a take, but it should not replace a complete one.
+        const last = passes[passes.length - 1]
+        const cutShort = passes.length > 1 && last.duration < passes[0].duration - 0.05
+        return edits.addTakes(next, track?.id ?? session.trackId, takes, passes.length - (cutShort ? 2 : 1))
       })
       await this.flush()
       if (this.current.saving === 'failed') return // Keep the safety copy.
@@ -395,7 +539,7 @@ export class Studio {
     const duration = projectDuration(project)
     if (!duration) throw new Error('There is nothing to export yet.')
     const sr = this.ctx.sampleRate
-    const offline = new OfflineAudioContext(2, Math.ceil((duration + reverbTail(project)) * sr), sr)
+    const offline = new OfflineAudioContext(2, Math.ceil((duration + effectsTail(project)) * sr), sr)
     const mixer = await Mixer.create(offline)
     mixer.update(project, false)
     const segment = { at: 0, from: 0, to: duration }
@@ -561,6 +705,35 @@ export class Studio {
   private fail(e: unknown) {
     this.set({ problem: e instanceof Error ? e.message : String(e) })
   }
+}
+
+export function suggestOutput(microphone: AudioDevice | undefined, outputs: AudioDevice[], outputId: string) {
+  if (!microphone) return null
+  const own = (d: AudioDevice) => (d.group !== '' && d.group === microphone.group) || d.name === microphone.name
+  const current = outputs.find((d) => d.id === (outputId || 'default'))
+  if (current && own(current)) return null
+  return outputs.find((d) => d.id !== 'default' && own(d)) ?? null
+}
+
+/** The channel at least 12 dB above all the others, if there is one. */
+export function loudestChannel(peaks: number[]): number | null {
+  const loudest = Math.max(...peaks)
+  const channel = peaks.indexOf(loudest)
+  return loudest > 0.01 && peaks.every((p, i) => i === channel || p < loudest / 4) ? channel : null
+}
+
+/** Cuts a recording into takes: one, or one per loop. All of them share the same audio file. */
+export function splitPasses({ start, latency, loop }: Pick<RecordingSession, 'start' | 'latency' | 'loop'>, recorded: number) {
+  const usable = recorded - latency
+  const length = loop ? loop.end - loop.start : Infinity
+  const passes: { start: number; offset: number; duration: number }[] = []
+  // A tap on Stop just after the loop restarts is not a take.
+  const shortest = loop ? Math.min(0.25, length / 2) : MIN_CLIP
+  for (let at = 0; usable - at >= (passes.length ? shortest : MIN_CLIP); at += length) {
+    passes.push({ start, offset: latency + at, duration: Math.min(length, usable - at) })
+    if (!loop) break
+  }
+  return passes
 }
 
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').trim() || 'Untitled'

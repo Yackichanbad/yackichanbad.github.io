@@ -3,7 +3,7 @@ import { newId, parseProject, type Project } from './model'
 
 /** A `.melo` file is an ordinary ZIP: `project.json` plus the original audio files. */
 export const PROJECT_EXTENSION = 'melo'
-export const usedAssets = (p: Project) => new Set(p.tracks.flatMap((t) => t.clips.map((c) => c.assetId)))
+export const usedAssets = (p: Project) => new Set(p.tracks.flatMap((t) => [...t.clips, ...t.takes].map((c) => c.assetId)))
 
 export async function zipFiles(files: { path: string; data: Blob }[]): Promise<Blob> {
   const entries: Zippable = {}

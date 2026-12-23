@@ -27,6 +27,26 @@ studio.endGesture()                                             // on release
 
 - **Browser rule:** audio starts only after a click or key press, so call `play`, `record` or `openMicrophone` from one.
 
+## Recording a voice
+
+```ts
+await studio.openMicrophone(deviceId)       // from a click
+await studio.detectInputChannel()           // while the singer sings, on an interface with several inputs
+await studio.calibrate()                    // headphones against the microphone
+await studio.record(trackId, { countInBars: 1 })
+await studio.stop()
+studio.edit((p) => edit.useTake(p, trackId, takeId, from, to))
+```
+
+- **Devices:** `state.inputs` and `state.outputs` list them. `setInputChannel` picks one channel, and `inputLevel(channel)` shows which one is live. `setOutput` works in Chrome and Edge only (`canChooseOutput`).
+- **Takes:** every pass is kept in `track.takes`. With the loop on, each loop makes a take. `useTake` puts a take, or a part of it, on the track.
+- **Hearing yourself:** `setMonitoring(trackId)` plays the microphone through the effects of the track. The browser adds a delay (`monitoringDelayMs`), so prefer the direct monitoring of the microphone or interface when it has one.
+- **Presets:** `VOICE_PRESETS` in `presets.ts` replace `track.effects`.
+
+### Two devices, two clocks
+
+A microphone and headphones plugged into different devices drift apart, slowly but without limit. When `state.suggestedOutput` is set, the microphone has its own headphone output: offer it, because one device has one clock. Otherwise ask the singer to calibrate again from time to time.
+
 Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 
 ## Files
@@ -36,11 +56,12 @@ Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 | `model.ts` | Project data, validation of untrusted files |
 | `edit.ts` | Pure editing functions: move, trim, split, duplicate, fades |
 | `history.ts` | Undo and redo |
-| `mixer.ts`, `dynamics.worklet.js` | EQ, compressor, pan, fader, reverb send, master limiter |
+| `mixer.ts`, `dynamics.worklet.js` | Gate, EQ, de-esser, compressor, delay, pan, fader, reverb send, master limiter |
 | `schedule.ts`, `transport.ts` | Clip scheduling, playback, loop, metronome, count-in |
 | `codecs.ts` | Import and export formats |
 | `storage.ts` | Projects, audio and takes in progress, in IndexedDB |
 | `archive.ts` | `.melo` project files (a ZIP with `project.json` and the audio) |
+| `presets.ts` | Voice presets |
 | `studio.ts` | Ties everything together |
 
 ## Rules worth keeping
@@ -50,6 +71,8 @@ Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 - **Effects must not add delay**, or the track falls out of time. That is why we do not use the browser's compressor.
 - **Takes are written to disk about once per second** while recording, and recovered if the page closes.
 - **The recorded latency is hidden, not deleted:** it sits before the clip `offset`.
+
+- **The microphone delay can grow by itself.** When audio arrives late, the browser inserts a short gap of pure zeros and stays late. The recorder recognises these gaps, removes them and updates the latency (`mic.slipped`).
 
 ## Formats
 

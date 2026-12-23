@@ -2,7 +2,7 @@ import type { Mixer } from './mixer'
 import { projectDuration, type Project } from './model'
 import { scheduleTrack, type Segment, type Voice } from './schedule'
 
-const MIN_LOOP = 0.25
+export const MIN_LOOP = 0.25
 /** Background tabs only get about one timer per second, so plan well ahead of it. */
 const LOOKAHEAD = 2.5
 const TICK_MS = 200
@@ -14,6 +14,8 @@ export interface PlayOptions {
   countIn?: number
   /** Keep running after the last clip, for recording. */
   openEnded?: boolean
+  /** Track to leave silent, because it is being recorded again. */
+  silentTrackId?: string
 }
 
 /** Plays the project and follows edits made while it runs. */
@@ -25,6 +27,7 @@ export class Transport {
   private timer: ReturnType<typeof setInterval> | undefined
   private options: PlayOptions = { metronome: false, loop: false }
   private clickedUntil = 0
+  private loop = { start: 0, end: 0 }
   private project!: Project
   /** Position while stopped. */
   private parked = 0
@@ -64,6 +67,7 @@ export class Transport {
     const at = Math.round((lead + countIn * beat) * sr) / sr
 
     const { loop } = project
+    this.loop = loop
     const looping = options.loop && loop.end - loop.start >= MIN_LOOP && position < loop.end
     this.clickedUntil = at
     this.addSegment({ at, from: position, to: looping ? loop.end : Infinity })
@@ -124,6 +128,7 @@ export class Transport {
   }
 
   private startTrack(trackId: string, segment: Segment, notBefore: number) {
+    if (trackId === this.options.silentTrackId) return
     const track = this.project.tracks.find((t) => t.id === trackId)!
     const active = this.voices.get(trackId) ?? new Set<Voice>()
     this.voices.set(trackId, active)
@@ -144,7 +149,7 @@ export class Transport {
   private tick() {
     const now = this.ctx.currentTime
     const horizon = now + LOOKAHEAD
-    const { loop } = this.project
+    const { loop } = this
     let last = this.segments[this.segments.length - 1]
     while (last.to !== Infinity && last.at + (last.to - last.from) < horizon) {
       last = { at: last.at + (last.to - last.from), from: loop.start, to: loop.end }

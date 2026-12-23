@@ -18,6 +18,8 @@ export interface RecordingSession {
   sampleRate: number
   start: number
   latency: number
+  /** Set when recording in a loop: each pass becomes a take. */
+  loop: { start: number; end: number } | null
 }
 
 interface StoredProject extends ProjectSummary {
