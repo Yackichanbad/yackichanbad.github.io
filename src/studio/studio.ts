@@ -12,6 +12,7 @@ import { appendPeaks, computePeaks, type Peaks } from './peaks'
 import { scheduleTrack } from './schedule'
 import { Storage, type ProjectStore, type ProjectSummary, type RecordingSession } from './storage'
 import { MIN_LOOP, Transport } from './transport'
+import { Tuner } from './tuner'
 
 const SAVE_DELAY_MS = 400
 const FOLDER_SETTING = 'folder'
@@ -47,6 +48,8 @@ export interface StudioState {
    */
   suggestedOutput: AudioDevice | null
   calibration: Measurement | null
+  /** Pitch correction is being prepared: until it is ready, tracks play their previous version. */
+  tuning: boolean
   /** Track through which the singer hears the microphone, or null. */
   monitoringTrackId: string | null
   /** Takes rescued from an interrupted session when the project was opened. */
@@ -85,6 +88,7 @@ export class Studio {
   private livePeaks: number[] = []
   private monitor: AudioNode | null = null
   private readonly transport: Transport
+  private readonly tuner: Tuner
   private current: StudioState
 
   private constructor(
@@ -94,7 +98,13 @@ export class Studio {
     private history: History<Project>,
   ) {
     this.projects = storage
-    this.transport = new Transport(ctx, mixer, (id) => this.buffers.get(id))
+    this.tuner = new Tuner((id) => this.buffers.get(id))
+    this.tuner.onReady = (trackId) => this.transport.refresh(trackId)
+    this.tuner.onBusy = (tuning) => {
+      if (this.current.tuning !== tuning) this.set({ tuning })
+    }
+    this.tuner.onError = (e) => this.fail(e)
+    this.transport = new Transport(ctx, mixer, (id, track) => this.tuner.buffer(track, id))
     this.transport.onEnd = () => this.set({ playing: false })
     this.current = {
       project: history.present,
@@ -116,6 +126,7 @@ export class Studio {
       suggestedOutput: null,
       calibration: null,
       monitoringTrackId: null,
+      tuning: false,
       recovered: 0,
     }
     document.addEventListener('visibilitychange', this.onHide)
@@ -141,6 +152,7 @@ export class Studio {
     document.removeEventListener('visibilitychange', this.onHide)
     navigator.mediaDevices?.removeEventListener('devicechange', this.listDevices)
     this.mic?.close()
+    this.tuner.reset()
     this.releaseLock()
     await this.ctx.close()
     this.storage.close()
@@ -202,6 +214,7 @@ export class Studio {
       const { monitoringTrackId } = this.current
       if (monitoringTrackId && !project.tracks.some((t) => t.id === monitoringTrackId)) this.setMonitoring(null)
       this.mixer.update(project)
+      this.tuner.prepare(project)
       this.transport.update(project)
       this.scheduleSave()
     }
@@ -553,11 +566,12 @@ export class Studio {
     const duration = projectDuration(project)
     if (!duration) throw new Error('There is nothing to export yet.')
     const sr = this.ctx.sampleRate
+    const buffers = await this.tuner.complete(project)
     const offline = new OfflineAudioContext(2, Math.ceil((duration + effectsTail(project)) * sr), sr)
     const mixer = await Mixer.create(offline)
     mixer.update(project, false)
     const segment = { at: 0, from: 0, to: duration }
-    for (const track of project.tracks) scheduleTrack(offline, mixer.input(track.id), track, (id) => this.buffers.get(id), segment)
+    for (const track of project.tracks) scheduleTrack(offline, mixer.input(track.id), track, buffers, segment)
     return offline.startRendering()
   }
 
@@ -768,11 +782,13 @@ export class Studio {
     this.releaseLock()
     this.releaseLock = release
     this.buffers = buffers
+    this.tuner.reset()
     this.peakCache.clear()
     this.history = new History(project)
     this.transport.seek(0)
     this.transport.update(project)
     this.mixer.update(project, false)
+    this.tuner.prepare(project)
     this.set({
       project, canUndo: false, canRedo: false, saving: 'saved', recovered: 0,
       problem: missing.length ? `Some audio is missing on this device: ${missing.join(', ')}.` : null,

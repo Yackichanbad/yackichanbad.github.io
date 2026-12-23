@@ -1,3 +1,5 @@
+import { SCALES, type Scale } from './tune'
+
 /** The song, as plain immutable data. Times are in seconds, gains are linear. */
 export const FORMAT_VERSION = 1
 export const MIN_CLIP = 0.01
@@ -47,6 +49,18 @@ export interface Effects {
   reverb: number
 }
 
+/** Pitch correction. Apart from the effects, so that a voice preset never changes the key. */
+export interface Tune {
+  on: boolean
+  /** 0 is C, 1 is C sharp, up to 11 for B. */
+  key: number
+  scale: Scale
+  /** 0 leaves the voice as it is, 1 goes all the way to the note. */
+  amount: number
+  /** Time to reach the note: 0 sounds robotic, 100 keeps a natural vibrato. */
+  speedMs: number
+}
+
 export interface Track {
   id: string
   name: string
@@ -59,6 +73,7 @@ export interface Track {
   muted: boolean
   solo: boolean
   effects: Effects
+  tune: Tune
   /** Sorted by start, never overlapping. */
   clips: Clip[]
   takes: Take[]
@@ -76,6 +91,8 @@ export interface Project {
   assets: Record<string, Asset>
 }
 
+export const defaultTune = (): Tune => ({ on: false, key: 0, scale: 'major', amount: 1, speedMs: 40 })
+
 export const newId = () => crypto.randomUUID()
 
 export function defaultEffects(): Effects {
@@ -90,7 +107,7 @@ export function defaultEffects(): Effects {
 }
 
 export function newTrack(name: string, color = 0): Track {
-  return { id: newId(), name, color, gain: 1, pan: 0, muted: false, solo: false, effects: defaultEffects(), clips: [], takes: [] }
+  return { id: newId(), name, color, gain: 1, pan: 0, muted: false, solo: false, effects: defaultEffects(), tune: defaultTune(), clips: [], takes: [] }
 }
 
 export function newProject(name = 'Untitled'): Project {
@@ -194,6 +211,7 @@ export function parseProject(data: unknown): Project {
         muted: t.muted === true,
         solo: t.solo === true,
         effects: parseEffects(t.effects),
+        tune: parseTune(t.tune),
         takes: list(t.takes).map((rawTake): Take => {
           const k = object(rawTake, 'take')
           return { id: unique(k.id), name: text(k.name, 'Take'), ...placement(k, assets) }
@@ -228,6 +246,18 @@ function placement(raw: Record<string, unknown>, assets: Record<string, Asset>) 
     start: number(raw.start, 0, MAX_DURATION, 0),
     offset,
     duration: number(raw.duration, 0, asset.duration - offset, 0),
+  }
+}
+
+function parseTune(raw: unknown): Tune {
+  const t = object(raw ?? {}, 'pitch correction')
+  const d = defaultTune()
+  return {
+    on: t.on === true,
+    key: Math.round(number(t.key, 0, 11, d.key)),
+    scale: typeof t.scale === 'string' && Object.hasOwn(SCALES, t.scale) ? (t.scale as Scale) : d.scale,
+    amount: number(t.amount, 0, 1, d.amount),
+    speedMs: number(t.speedMs, 0, 500, d.speedMs),
   }
 }
 

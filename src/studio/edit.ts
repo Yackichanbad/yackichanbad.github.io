@@ -65,7 +65,7 @@ export function reorderTrack(p: Project, trackId: string, index: number): Projec
 export function updateTrack(
   p: Project,
   trackId: string,
-  change: Partial<Pick<Track, 'name' | 'color' | 'icon' | 'gain' | 'pan' | 'muted' | 'solo' | 'effects'>>,
+  change: Partial<Pick<Track, 'name' | 'color' | 'icon' | 'gain' | 'pan' | 'muted' | 'solo' | 'effects' | 'tune'>>,
 ): Project {
   return mapTrack(p, trackId, (t) => ({ ...t, ...change }))
 }

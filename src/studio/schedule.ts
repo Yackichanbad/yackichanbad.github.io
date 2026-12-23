@@ -25,7 +25,7 @@ export function scheduleTrack(
   ctx: BaseAudioContext,
   destination: AudioNode,
   track: Track,
-  buffers: (assetId: string) => AudioBuffer | undefined,
+  buffers: (assetId: string, track: Track) => AudioBuffer | undefined,
   segment: Segment,
   notBefore = segment.at,
 ): Voice[] {
@@ -38,7 +38,7 @@ export function scheduleTrack(
   for (const clip of track.clips) {
     const from = q(Math.max(clip.start, first))
     const to = q(Math.min(clipEnd(clip), segment.to))
-    const buffer = buffers(clip.assetId)
+    const buffer = buffers(clip.assetId, track)
     if (!buffer || to <= from) continue
 
     const source = ctx.createBufferSource()

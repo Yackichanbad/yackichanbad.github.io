@@ -47,6 +47,18 @@ studio.edit((p) => edit.useTake(p, trackId, takeId, from, to))
 
 A microphone and headphones plugged into different devices drift apart, slowly but without limit. When `state.suggestedOutput` is set, the microphone has its own headphone output: offer it, because one device has one clock. Otherwise ask the singer to calibrate again from time to time.
 
+## Pitch correction
+
+`track.tune` holds the key, the scale (`SCALES` in `tune.ts`), the amount and the speed: 0 ms sounds robotic, 100 ms keeps a natural vibrato. It is separate from `track.effects`, so voice presets do not change it.
+
+```ts
+studio.edit((p) => edit.updateTrack(p, id, { tune: { ...track.tune, on: true, key: 9, scale: 'minor' } }))
+```
+
+- It is prepared in the background, about 3 seconds per minute of singing the first time, then almost at once. `state.tuning` is true meanwhile, and the track plays its previous version. Exports wait for it.
+- It works on one voice at a time, not on chords or a full song.
+- Singers do not hear it while recording.
+
 ## Where projects live
 
 By default in the browser's own storage. In Chrome and Edge (`folderSupported`), the artist can choose a folder of the computer instead:
@@ -82,6 +94,7 @@ Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 | `schedule.ts`, `transport.ts` | Clip scheduling, playback, loop, metronome, count-in |
 | `codecs.ts` | Import and export formats |
 | `storage.ts` | Projects, audio and takes in progress, in IndexedDB |
+| `tune.ts`, `tuner.ts`, `tune.worker.ts` | Pitch correction, and its preparation in the background |
 | `folder.ts` | Projects in a folder of the computer |
 | `archive.ts` | `.melo` project files (a ZIP with `project.json` and the audio) |
 | `presets.ts` | Voice presets |

@@ -115,6 +115,45 @@ try {
   check(Math.abs(effects.echo - 0.5) < 0.02 && effects.repeat > 0.1 && effects.tail > 5, 'the delay repeats, and exports keep the last echoes')
   check(effects.presets.every(([, peak]) => peak > 0.05 && peak <= 1), 'every voice preset gives a healthy level')
 
+  const tuned = await page.evaluate(async () => {
+    const s = window.studio
+    // A voice 40 cents under A, with a few harmonics.
+    const voice = new Float32Array(3 * SR)
+    for (let i = 0; i < voice.length; i++) for (let h = 1; h < 9; h++) voice[i] += (0.15 / h) * Math.sin((2 * Math.PI * h * 440 * 2 ** (-12.4 / 12) * i) / SR)
+    await s.importFiles([wav('flat voice.wav', voice)])
+    const { id } = s.project.tracks.at(-1)
+    s.edit((p) => edit.updateTrack(p, id, { solo: true }))
+    const set = (change, group) => s.edit((p) => edit.updateTrack(p, id, { tune: { ...p.tracks.at(-1).tune, ...change } }), group)
+    const note = async () => {
+      const found = [...findPitch((await s.render()).getChannelData(0), SR)].slice(100, 500).filter((v) => v > 0)
+      return found.reduce((a, b) => a + b, 0) / found.length
+    }
+    const before = await note()
+    await s.play()
+    set({ on: true })
+    const busy = s.state.tuning
+    // A knob turned while the first version is still being prepared, and an export at the same time.
+    for (let k = 0; k <= 11; k++) set({ key: k, amount: 0.5 + k / 22 }, 'knob')
+    s.endGesture()
+    const other = await note() // There is no A in B major: G sharp is the closest.
+    set({ key: 0 })
+    const right = await note()
+    while (s.state.tuning) await sleep(20)
+    const played = [...s.tuner.latest.values()].at(-1)
+    const playing = s.state.playing
+    await s.stop()
+    await s.flush()
+    const saved = (await s.storage.loadProject(s.project.id)).tracks.at(-1).tune
+    set({ on: false })
+    const off = await note()
+    s.edit((p) => edit.removeTrack(p, id))
+    return { before, busy, other, right, off, playing, played: played.split('|')[1], saved, kept: s.tuner.ready.size, problem: s.state.problem }
+  })
+  console.log(JSON.stringify(tuned))
+  check(Math.abs(tuned.before - 56.6) < 0.05 && Math.abs(tuned.right - 57) < 0.05 && Math.abs(tuned.off - 56.6) < 0.05, 'a flat voice is brought to the right note, and back')
+  check(tuned.busy && tuned.playing && tuned.played === '0' && Math.abs(tuned.other - 56) < 0.05 && !tuned.problem, 'the key can change while playing')
+  check(tuned.saved.on && tuned.kept === 0, 'the settings are saved, and unused versions are forgotten')
+
   const loops = await page.evaluate(async () => {
     const s = window.studio
     s.edit((p) => edit.removeTrack(p, p.tracks[0].id))

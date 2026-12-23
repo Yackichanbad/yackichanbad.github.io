@@ -1,5 +1,5 @@
 import type { Mixer } from './mixer'
-import { projectDuration, type Project } from './model'
+import { projectDuration, type Project, type Track } from './model'
 import { scheduleTrack, type Segment, type Voice } from './schedule'
 
 export const MIN_LOOP = 0.25
@@ -35,7 +35,7 @@ export class Transport {
   constructor(
     private readonly ctx: AudioContext,
     private readonly mixer: Mixer,
-    private readonly buffers: (assetId: string) => AudioBuffer | undefined,
+    private readonly buffers: (assetId: string, track: Track) => AudioBuffer | undefined,
   ) {}
 
   get playing() {
@@ -110,16 +110,29 @@ export class Transport {
         return
       }
     }
-    const sr = this.ctx.sampleRate
-    const now = Math.ceil((this.ctx.currentTime + 0.02) * sr) / sr
+    const now = this.soon()
     for (const id of [...this.voices.keys()]) {
       if (!next.tracks.some((t) => t.id === id)) this.silence(id, now)
     }
     for (const track of next.tracks) {
-      if (previous.tracks.find((t) => t.id === track.id)?.clips === track.clips) continue
-      this.silence(track.id, now)
-      for (const s of this.segments) this.startTrack(track.id, s, Math.max(now, s.at))
+      const before = previous.tracks.find((t) => t.id === track.id)
+      if (before?.clips !== track.clips || before.tune.on !== track.tune.on) this.restartTrack(track.id, now)
     }
+  }
+
+  /** Plays a track again from here, after its audio has changed. */
+  refresh(trackId: string) {
+    if (this.playing && this.project.tracks.some((t) => t.id === trackId)) this.restartTrack(trackId, this.soon())
+  }
+
+  private soon() {
+    const sr = this.ctx.sampleRate
+    return Math.ceil((this.ctx.currentTime + 0.02) * sr) / sr
+  }
+
+  private restartTrack(trackId: string, at: number) {
+    this.silence(trackId, at)
+    for (const s of this.segments) this.startTrack(trackId, s, Math.max(at, s.at))
   }
 
   private addSegment(segment: Segment) {
