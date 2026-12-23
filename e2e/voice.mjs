@@ -97,6 +97,19 @@ try {
     const smooth = await render({ deEsser: { on: true, amount: 0.8 } })
     const echo = await render({ delay: { on: true, seconds: 0.5, feedback: 0, mix: 0.5 } })
     const repeats = await render({ delay: { on: true, seconds: 0.5, feedback: 0.5, mix: 0.5 } })
+    const colour = {}
+    for (const drive of [0.3, 1]) {
+      const out = await render({ saturation: { on: true, drive } })
+      // Odd harmonics of the low tone, and what must not appear: aliases between them.
+      const at = (hz) => { let re = 0, im = 0; const d = out.getChannelData(0); for (let i = 0; i < SR / 2; i++) { re += d[SR / 4 + i] * Math.cos(2 * Math.PI * hz * i / SR); im += d[SR / 4 + i] * Math.sin(2 * Math.PI * hz * i / SR) } return Math.hypot(re, im) }
+      colour[drive] = { third: at(600) / at(200), between: at(350) / at(200), level: rms(out, 0.2, 0.9) / rms(dry, 0.2, 0.9) }
+    }
+    const wide = {}
+    for (const kind of ['double', 'chorus']) {
+      const out = await render({ [kind]: { on: true, amount: 1 } })
+      const [l, r] = [out.getChannelData(0), out.getChannelData(1)]
+      wide[kind] = { sides: maxDiff(l.slice(0, SR), r.slice(0, SR)), level: rms(out, 0.2, 0.9) / rms(dry, 0.2, 0.9) }
+    }
     const presets = []
     for (const { id: preset, effects } of VOICE_PRESETS) {
       const out = await render(effects)
@@ -106,13 +119,16 @@ try {
     return {
       gateVoice: rms(gated, 0.2, 0.9) / rms(dry, 0.2, 0.9), gateNoise: rms(gated, 1.5, 1.9) / rms(dry, 1.5, 1.9),
       deEssVoice: rms(smooth, 0.2, 0.9) / rms(dry, 0.2, 0.9), deEssS: rms(smooth, 2.2, 2.9) / rms(dry, 2.2, 2.9),
-      echo: rms(echo, 1.1, 1.4) / rms(dry, 0.2, 0.9), repeat: rms(repeats, 1.6, 1.9) / rms(dry, 0.2, 0.9), tail: repeats.duration, presets,
+      echo: rms(echo, 1.1, 1.4) / rms(dry, 0.2, 0.9), repeat: rms(repeats, 1.6, 1.9) / rms(dry, 0.2, 0.9), tail: repeats.duration, colour, wide, presets,
     }
   })
   console.log(JSON.stringify(effects))
   check(Math.abs(effects.gateVoice - 1) < 0.01 && effects.gateNoise < 0.05, 'the gate silences the noise and leaves the voice alone')
   check(Math.abs(effects.deEssVoice - 1) < 0.02 && effects.deEssS < 0.6, 'the de-esser lowers an "s" and leaves the voice alone')
   check(Math.abs(effects.echo - 0.5) < 0.02 && effects.repeat > 0.1 && effects.tail > 5, 'the delay repeats, and exports keep the last echoes')
+  check(effects.colour[0.3].third > 0.005 && effects.colour[1].third > 0.1 && effects.colour[1].between < 0.001, 'saturation adds harmonics, without false ones')
+  check(Object.values(effects.colour).every((c) => c.level > 0.6 && c.level < 1.3), 'saturation keeps the loudness')
+  check(Object.values(effects.wide).every((w) => w.sides > 0.05 && w.level > 0.5 && w.level < 2), 'doubling and chorus widen the voice')
   check(effects.presets.every(([, peak]) => peak > 0.05 && peak <= 1), 'every voice preset gives a healthy level')
 
   const tuned = await page.evaluate(async () => {

@@ -186,8 +186,14 @@ function mostSimilar(samples: Float32Array, mark: number, period: number): numbe
   return best
 }
 
+/** Whether these settings change anything at all. */
+export const isActive = ({ on, amount, harmony }: Tune) => on && (amount > 0 || harmony !== 0)
+
+/** Time for a harmony to glide to its next note. */
+const GLIDE_MS = 25
+
 /** How far to move the pitch every 5 ms, in semitones. */
-export function plan(pitch: Float32Array, { key, scale, amount, speedMs }: Tune): Float32Array {
+export function plan(pitch: Float32Array, { key, scale, amount, speedMs, harmony }: Tune): Float32Array {
   const allowed = SCALES[scale].map((s) => (s + key) % 12)
   const nearest = (p: number) => {
     let best = Infinity
@@ -196,10 +202,22 @@ export function plan(pitch: Float32Array, { key, scale, amount, speedMs }: Tune)
     }
     return best
   }
-  const follow = speedMs > 0 ? 1 - Math.exp((-HOP_S * 1000) / speedMs) : 1
+  /** Distance from a note of the scale to the one `harmony` steps away. */
+  const interval = (note: number) => {
+    let n = note
+    for (let left = Math.abs(harmony); left > 0; ) {
+      n += Math.sign(harmony)
+      if (allowed.includes(((n % 12) + 12) % 12)) left--
+    }
+    return n - note
+  }
+  const pace = (ms: number) => (ms > 0 ? 1 - Math.exp((-HOP_S * 1000) / ms) : 1)
+  const follow = pace(speedMs)
+  const glide = pace(GLIDE_MS)
   const shift = new Float32Array(pitch.length)
   let note = 0
   let moved = 0
+  let apart = 0
   for (let i = 0; i < pitch.length; i++) {
     const p = pitch[i]
     if (!p) {
@@ -209,9 +227,14 @@ export function plan(pitch: Float32Array, { key, scale, amount, speedMs }: Tune)
     }
     const candidate = nearest(p)
     // Stay on a note until another one is clearly closer, or vibrato would flicker between the two.
-    if (!note || Math.abs(p - note) > Math.abs(p - candidate) + STICKINESS) note = candidate
+    if (!note || Math.abs(p - note) > Math.abs(p - candidate) + STICKINESS) {
+      const first = !note
+      note = candidate
+      if (first) apart = interval(note)
+    }
+    apart += glide * (interval(note) - apart)
     moved += follow * (note - p - moved)
-    shift[i] = moved * amount
+    shift[i] = moved * amount + apart
   }
   return shift
 }

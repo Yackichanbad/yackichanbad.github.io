@@ -3,7 +3,7 @@ import { SCALES, type Scale } from './tune'
 /** The song, as plain immutable data. Times are in seconds, gains are linear. */
 export const FORMAT_VERSION = 1
 export const MIN_CLIP = 0.01
-/** With every effect on, 32 tracks take about half of a 4-core machine (`npm run bench`). */
+/** With EQ, compressor and reverb on, 32 tracks take about half of a 4-core machine (`npm run bench`). */
 export const MAX_TRACKS = 32
 export const MAX_DURATION = 60 * 60
 
@@ -42,6 +42,11 @@ export interface Effects {
   gate: { on: boolean; thresholdDb: number; releaseMs: number }
   /** Tames harsh "s" sounds; `amount` goes from 0 to 1. */
   deEsser: { on: boolean; amount: number }
+  /** Warmth, then grit: `drive` goes from 0 to 1. */
+  saturation: { on: boolean; drive: number }
+  /** Two slightly late, slightly detuned copies, left and right. */
+  double: { on: boolean; amount: number }
+  chorus: { on: boolean; amount: number }
   delay: { on: boolean; seconds: number; feedback: number; mix: number }
   eq: { on: boolean; lowCutHz: number; lowDb: number; midDb: number; midHz: number; highDb: number }
   compressor: { on: boolean; thresholdDb: number; ratio: number; attackMs: number; releaseMs: number; makeupDb: number }
@@ -59,6 +64,8 @@ export interface Tune {
   amount: number
   /** Time to reach the note: 0 sounds robotic, 100 keeps a natural vibrato. */
   speedMs: number
+  /** Sings another note of the scale: 2 is a third above, -3 a fourth below, 7 an octave up in a scale of 7 notes. */
+  harmony: number
 }
 
 export interface Track {
@@ -91,7 +98,7 @@ export interface Project {
   assets: Record<string, Asset>
 }
 
-export const defaultTune = (): Tune => ({ on: false, key: 0, scale: 'major', amount: 1, speedMs: 40 })
+export const defaultTune = (): Tune => ({ on: false, key: 0, scale: 'major', amount: 1, speedMs: 40, harmony: 0 })
 
 export const newId = () => crypto.randomUUID()
 
@@ -99,6 +106,9 @@ export function defaultEffects(): Effects {
   return {
     gate: { on: false, thresholdDb: -50, releaseMs: 150 },
     deEsser: { on: false, amount: 0.5 },
+    saturation: { on: false, drive: 0.3 },
+    double: { on: false, amount: 0.5 },
+    chorus: { on: false, amount: 0.4 },
     delay: { on: false, seconds: 0.25, feedback: 0.3, mix: 0.2 },
     eq: { on: false, lowCutHz: 0, lowDb: 0, midDb: 0, midHz: 1000, highDb: 0 },
     compressor: { on: false, thresholdDb: -18, ratio: 3, attackMs: 10, releaseMs: 150, makeupDb: 0 },
@@ -258,6 +268,7 @@ function parseTune(raw: unknown): Tune {
     scale: typeof t.scale === 'string' && Object.hasOwn(SCALES, t.scale) ? (t.scale as Scale) : d.scale,
     amount: number(t.amount, 0, 1, d.amount),
     speedMs: number(t.speedMs, 0, 500, d.speedMs),
+    harmony: Math.round(number(t.harmony, -7, 7, d.harmony)),
   }
 }
 
@@ -268,6 +279,9 @@ function parseEffects(raw: unknown): Effects {
   const c = object(e.compressor ?? {}, 'compressor')
   const gate = object(e.gate ?? {}, 'gate')
   const deEsser = object(e.deEsser ?? {}, 'de-esser')
+  const saturation = object(e.saturation ?? {}, 'saturation')
+  const double = object(e.double ?? {}, 'double')
+  const chorus = object(e.chorus ?? {}, 'chorus')
   const delay = object(e.delay ?? {}, 'delay')
   return {
     gate: {
@@ -276,6 +290,9 @@ function parseEffects(raw: unknown): Effects {
       releaseMs: number(gate.releaseMs, 5, 2000, d.gate.releaseMs),
     },
     deEsser: { on: deEsser.on === true, amount: number(deEsser.amount, 0, 1, d.deEsser.amount) },
+    saturation: { on: saturation.on === true, drive: number(saturation.drive, 0, 1, d.saturation.drive) },
+    double: { on: double.on === true, amount: number(double.amount, 0, 1, d.double.amount) },
+    chorus: { on: chorus.on === true, amount: number(chorus.amount, 0, 1, d.chorus.amount) },
     delay: {
       on: delay.on === true,
       seconds: number(delay.seconds, 0.02, 2, d.delay.seconds),

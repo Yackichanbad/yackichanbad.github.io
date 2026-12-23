@@ -1,4 +1,4 @@
-// Noise gate, de-esser, compressor and limiter. The browser's own compressor delays the signal by about 6 ms, which
+// Noise gate, de-esser, compressor, saturation and limiter. The browser's own compressor delays the signal by about 6 ms, which
 // would put a compressed track out of time with the others: these add no delay.
 class Dynamics extends AudioWorkletProcessor {
   static get parameterDescriptors() {
@@ -15,6 +15,7 @@ class Dynamics extends AudioWorkletProcessor {
       p('gateThreshold', -50, -90, 0),
       p('gateRelease', 0.15, 0.001, 5),
       p('deEss', 0, 0, 1),
+      p('drive', 0, 0, 1),
     ]
   }
 
@@ -24,6 +25,7 @@ class Dynamics extends AudioWorkletProcessor {
     this.gateLevel = 0
     this.gateGain = 1
     this.gateHold = 0
+    this.previous = [0, 0]
     this.sibilance = 0
     this.body = 0
     // High-pass at 5.5 kHz, one state per channel.
@@ -78,6 +80,26 @@ class Dynamics extends AudioWorkletProcessor {
     }
   }
 
+  // Soft clipping, slightly uneven like a tube. Averaging the curve between two samples keeps most of
+  // the harsh, false harmonics of digital distortion away, for a delay of half a sample.
+  saturate(samples, channel, drive) {
+    const push = 1 + 11 * drive * drive
+    const bias = 0.15 * drive
+    const rest = Math.tanh(bias)
+    // Same loudness for a voice around -12 dB, whatever the drive.
+    const level = 0.25 / (Math.tanh(0.25 * push + bias) - rest)
+    // log(cosh(x)), the integral of tanh, without overflow.
+    const integral = (x) => Math.abs(x) + Math.log1p(Math.exp(-2 * Math.abs(x))) - Math.LN2
+    let last = this.previous[channel]
+    for (let i = 0; i < samples.length; i++) {
+      const x = samples[i] * push + bias
+      const curve = Math.abs(x - last) > 1e-4 ? (integral(x) - integral(last)) / (x - last) : Math.tanh((x + last) / 2)
+      last = x
+      samples[i] = (curve - rest) * level
+    }
+    this.previous[channel] = last
+  }
+
   // Lowers only the high band, and only while it dominates the voice.
   deEss(left, right, amount) {
     const attack = Math.exp(-1 / (0.001 * sampleRate))
@@ -105,7 +127,15 @@ class Dynamics extends AudioWorkletProcessor {
     right.set(input[1] ?? input[0])
     if (params.gateOn[0] > 0.5) this.gate(left, right, params)
     if (params.deEss[0] > 0) this.deEss(left, right, params.deEss[0])
-    if (params.on[0] < 0.5) return true
+    if (params.on[0] > 0.5) this.compress(left, right, params)
+    if (params.drive[0] > 0) {
+      this.saturate(left, 0, params.drive[0])
+      this.saturate(right, 1, params.drive[0])
+    }
+    return true
+  }
+
+  compress(left, right, params) {
     const threshold = params.threshold[0]
     const slope = 1 - 1 / params.ratio[0]
     const knee = params.knee[0]
@@ -125,7 +155,6 @@ class Dynamics extends AudioWorkletProcessor {
       left[i] *= gain
       right[i] *= gain
     }
-    return true
   }
 }
 

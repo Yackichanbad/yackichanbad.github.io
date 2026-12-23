@@ -207,3 +207,26 @@ export function renameTake(p: Project, trackId: string, takeId: string, name: st
 export function removeTake(p: Project, trackId: string, takeId: string): Project {
   return mapTrack(p, trackId, (t) => ({ ...t, takes: t.takes.filter((k) => k.id !== takeId) }))
 }
+
+/**
+ * Adds a backing voice that sings along `steps` notes away in the scale of the track. It uses the
+ * same recordings, and is an ordinary track: it can be moved, muted or edited on its own.
+ */
+export function addHarmony(p: Project, trackId: string, steps: number, name: string): Project {
+  const lead = p.tracks.find((t) => t.id === trackId)
+  if (!lead) throw new Error('Unknown track.')
+  const voice: Track = {
+    ...lead,
+    id: newId(),
+    name,
+    gain: lead.gain * 0.5,
+    // Alternate sides, so that several voices surround the lead.
+    pan: p.tracks.length % 2 ? 0.4 : -0.4,
+    solo: false,
+    tune: { ...lead.tune, on: true, harmony: steps },
+    clips: lead.clips.map((c) => ({ ...c, id: newId() })),
+    takes: [],
+  }
+  const next = addTrack(p, voice)
+  return reorderTrack(next, voice.id, p.tracks.indexOf(lead) + 1)
+}

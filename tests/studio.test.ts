@@ -181,6 +181,18 @@ describe('names of files on disk', () => {
   })
 })
 
+describe('harmonies', () => {
+  it('are ordinary tracks next to the lead', () => {
+    let p = song()
+    p = edit.addHarmony(p, p.tracks[0].id, 2, 'High voice')
+    expect(p.tracks.map((t) => t.name)[1]).toBe('High voice')
+    expect(p.tracks[1].tune).toMatchObject({ on: true, harmony: 2 })
+    expect(layout(p, 1)).toEqual(layout(p, 0))
+    expect(p.tracks[1].clips[0].id).not.toBe('c1')
+    expect(parseProject(JSON.parse(JSON.stringify(p)))).toEqual(p)
+  })
+})
+
 describe('voice presets', () => {
   it('only hold values a project file accepts', () => {
     for (const { effects } of VOICE_PRESETS) {

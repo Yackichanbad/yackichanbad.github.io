@@ -56,6 +56,7 @@ studio.edit((p) => edit.updateTrack(p, id, { tune: { ...track.tune, on: true, ke
 ```
 
 - It is prepared in the background, about 3 seconds per minute of singing the first time, then almost at once. `state.tuning` is true meanwhile, and the track plays its previous version. Exports wait for it.
+- **Harmonies:** `edit.addHarmony(p, trackId, 2, 'High voice')` adds a track that sings a third above the lead, in its key. `tune.harmony` counts steps of the scale, up or down.
 - It works on one voice at a time, not on chords or a full song.
 - Singers do not hear it while recording.
 
@@ -90,7 +91,7 @@ Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 | `model.ts` | Project data, validation of untrusted files |
 | `edit.ts` | Pure editing functions: move, trim, split, duplicate, fades |
 | `history.ts` | Undo and redo |
-| `mixer.ts`, `dynamics.worklet.js` | Gate, EQ, de-esser, compressor, delay, pan, fader, reverb send, master limiter |
+| `mixer.ts`, `dynamics.worklet.js` | Gate, EQ, de-esser, compressor, saturation, doubling, chorus, delay, pan, fader, reverb send, master limiter |
 | `schedule.ts`, `transport.ts` | Clip scheduling, playback, loop, metronome, count-in |
 | `codecs.ts` | Import and export formats |
 | `storage.ts` | Projects, audio and takes in progress, in IndexedDB |

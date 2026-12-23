@@ -4,11 +4,15 @@ import { isAudible, type Project, type Track } from './model'
 const SMOOTHING = 0.015
 const REVERB_SECONDS = 2.2
 
+/** Late copies of the voice, one per side, whose delay wavers and so detunes them a little. */
+const DOUBLE = [{ side: -1, late: 0.017, hz: 0.31, depth: 0.0015 }, { side: 1, late: 0.026, hz: 0.43, depth: 0.0015 }]
+const CHORUS = [{ side: -1, late: 0.01, hz: 0.7, depth: 0.003 }, { side: 1, late: 0.013, hz: 0.83, depth: 0.003 }]
+
 interface Strip {
   input: GainNode
   apply: (p: Project, t: Track, smooth: boolean) => void
   meter: AnalyserNode
-  nodes: AudioNode[]
+  dispose: () => void
 }
 
 /** Builds the same signal path for live playback and for export, so both sound identical. */
@@ -46,7 +50,7 @@ export class Mixer {
     this.set(this.bus.gain, p.masterGain, smooth)
     for (const [id, strip] of this.strips) {
       if (p.tracks.some((t) => t.id === id)) continue
-      strip.nodes.forEach((n) => n.disconnect())
+      strip.dispose()
       this.strips.delete(id)
     }
     for (const track of p.tracks) {
@@ -104,8 +108,12 @@ export class Mixer {
     fader.connect(send).connect(this.reverb)
     fader.connect(meter)
 
+    const double = this.copies(merge, fader, DOUBLE)
+    const chorus = this.copies(merge, fader, CHORUS)
+    const nodes = [input, lowCut, low, mid, high, compressor, split, left, right, merge, fader, send, echo, feedback, echoMix]
+
     const apply = (p: Project, t: Track, smooth: boolean) => {
-      const { eq, compressor: c, reverb, gate, deEsser, delay } = t.effects
+      const { eq, compressor: c, reverb, gate, deEsser, delay, saturation } = t.effects
       const param = (name: string) => compressor.parameters.get(name)!
       this.set(fader.gain, isAudible(p, t) ? t.gain : 0, smooth)
       this.set(left.gain, t.pan > 0 ? Math.cos((t.pan * Math.PI) / 2) : 1, smooth)
@@ -126,13 +134,62 @@ export class Mixer {
       param('gateThreshold').value = gate.thresholdDb
       param('gateRelease').value = gate.releaseMs / 1000
       param('deEss').value = deEsser.on ? deEsser.amount : 0
+      param('drive').value = saturation.on ? saturation.drive : 0
+      double.set(t.effects.double.on ? t.effects.double.amount : 0, smooth)
+      chorus.set(t.effects.chorus.on ? t.effects.chorus.amount : 0, smooth)
       this.set(echo.delayTime, delay.seconds, smooth)
       this.set(feedback.gain, delay.on ? delay.feedback : 0, smooth)
       this.set(echoMix.gain, delay.on ? delay.mix : 0, smooth)
     }
     return {
       input, apply, meter,
-      nodes: [input, lowCut, low, mid, high, compressor, split, left, right, merge, fader, send, echo, feedback, echoMix],
+      dispose: () => {
+        nodes.forEach((n) => n.disconnect())
+        double.dispose()
+        chorus.dispose()
+      },
+    }
+  }
+
+  /** Built only once needed: most tracks never use them. */
+  private copies(from: AudioNode, to: AudioNode, shapes: typeof DOUBLE) {
+    const { ctx } = this
+    let made: { level: GainNode; nodes: AudioNode[]; waves: OscillatorNode[] } | null = null
+    const make = () => {
+      const level = ctx.createGain()
+      level.gain.value = 0
+      level.connect(to)
+      const waves: OscillatorNode[] = []
+      const nodes: AudioNode[] = [level]
+      for (const { side, late, hz, depth } of shapes) {
+        const delay = ctx.createDelay(0.1)
+        const pan = ctx.createStereoPanner()
+        const wave = ctx.createOscillator()
+        const swing = ctx.createGain()
+        delay.delayTime.value = late
+        pan.pan.value = side
+        wave.frequency.value = hz
+        swing.gain.value = depth
+        wave.connect(swing).connect(delay.delayTime)
+        wave.start()
+        from.connect(delay).connect(pan).connect(level)
+        waves.push(wave)
+        nodes.push(delay, pan, swing)
+      }
+      return { level, nodes, waves }
+    }
+    const dispose = () => {
+      made?.waves.forEach((w) => w.stop())
+      made?.nodes.forEach((n) => n.disconnect())
+      made = null
+    }
+    return {
+      set: (amount: number, smooth: boolean) => {
+        if (!amount && !made) return
+        made ??= make()
+        this.set(made.level.gain, amount * 0.7, smooth)
+      },
+      dispose,
     }
   }
 

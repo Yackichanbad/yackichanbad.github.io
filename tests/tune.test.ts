@@ -85,6 +85,14 @@ describe('correcting the pitch', () => {
     expect(robot.swing).toBeLessThan(0.2)
   })
 
+  it('sings a harmony in the key', () => {
+    const third = (midi: number, steps: number) => mean(settled(findPitch(run(sing(1, () => midi), { harmony: steps }), SR), 0.4, 0.9))
+    expect(Math.abs(third(60.2, 2) - 64)).toBeLessThan(0.1) // C, a major third up: E.
+    expect(Math.abs(third(62.2, 2) - 65)).toBeLessThan(0.1) // D, a minor third up: F.
+    expect(Math.abs(third(60.2, -3) - 55)).toBeLessThan(0.1)
+    expect(Math.abs(third(60.2, 7) - 72)).toBeLessThan(0.1)
+  })
+
   it('follows the key, and does not flicker between two notes', () => {
     const at = (p: number, change = {}) => plan(new Float32Array(100).fill(p), { ...tune, speedMs: 0, ...change })[99] + p
     expect(at(61.2)).toBeCloseTo(62) // C sharp is not in C major.

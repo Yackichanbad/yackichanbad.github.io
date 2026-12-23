@@ -1,4 +1,5 @@
 import type { Project, Track, Tune } from './model'
+import { isActive } from './tune'
 import type { TuneReply, TuneRequest } from './tune.worker'
 
 interface Job {
@@ -13,7 +14,7 @@ interface Job {
   finish: () => void
 }
 
-const keyOf = ({ key, scale, amount, speedMs }: Tune, assetId: string) => [assetId, key, scale, amount, speedMs].join('|')
+const keyOf = ({ key, scale, amount, speedMs, harmony }: Tune, assetId: string) => [assetId, key, scale, amount, speedMs, harmony].join('|')
 const slotOf = (trackId: string, assetId: string) => `${trackId}|${assetId}`
 
 /**
@@ -37,7 +38,7 @@ export class Tuner {
   /** The audio a track should play for a recording. */
   buffer(track: Track, assetId: string): AudioBuffer | undefined {
     const original = this.original(assetId)
-    if (!track.tune.on || track.tune.amount === 0) return original
+    if (!isActive(track.tune)) return original
     const slot = slotOf(track.id, assetId)
     return this.ready.get(keyOf(track.tune, assetId)) ?? this.ready.get(this.latest.get(slot) ?? '') ?? original
   }
@@ -67,7 +68,7 @@ export class Tuner {
       await waiting
       found.set(need.key, this.ready.get(need.key))
     }
-    return (assetId, track) => (track.tune.on && found.get(keyOf(track.tune, assetId))) || this.original(assetId)
+    return (assetId, track) => (isActive(track.tune) && found.get(keyOf(track.tune, assetId))) || this.original(assetId)
   }
 
   /** Forgets everything, when another project opens. */
@@ -84,7 +85,7 @@ export class Tuner {
 
   private needs(project: Project) {
     return project.tracks
-      .filter((t) => t.tune.on && t.tune.amount > 0)
+      .filter((t) => isActive(t.tune))
       .flatMap((t) =>
         [...new Set(t.clips.map((c) => c.assetId))]
           .filter((assetId) => this.original(assetId))
