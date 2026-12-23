@@ -1,27 +1,9 @@
-import workletUrl from './recorder.worklet.js?url'
-import { alignTake, findProbe, makeProbe, median } from './dsp'
+import { alignTake } from './dsp'
+import { calibrate, verify, type Measurement, type Verification } from './calibration'
+import { Microphone } from './microphone'
 
-const PROBE_SPACING_S = 0.75
-const MAX_LATENCY_S = 0.6
-const MIN_CONFIDENCE = 0.4
-/** Alignment target from the scoping note. */
-export const TARGET_MS = 10
-
-export interface Measurement {
-  latencyMs: number
-  /** Gap between the earliest and latest probe: how stable the latency is. */
-  spreadMs: number
-  detected: number
-  sent: number
-}
-
-export interface Verification {
-  meanErrorMs: number
-  maxErrorMs: number
-  detected: number
-  sent: number
-  passed: boolean
-}
+export { TARGET_MS } from './calibration'
+export type { Measurement, Verification }
 
 export interface Take {
   id: number
@@ -36,82 +18,46 @@ export interface Take {
   missing: number
 }
 
-interface Capture {
-  chunks: Float32Array[]
-  resolve: (r: { samples: Float32Array; missing: number }) => void
-}
-
 export type LatencyMode = 'interactive' | 'minimal'
 
+/** Engine of the recording prototype. The studio itself lives in `src/studio`. */
 export class Engine {
-  onLevel: (peak: number) => void = () => {}
-  private capture: Capture | null = null
   private playing: AudioScheduledSourceNode[] = []
 
   private constructor(
     readonly ctx: AudioContext,
-    private readonly stream: MediaStream,
-    private readonly recorder: AudioWorkletNode,
-    // Kept referenced: some browsers collect an unreferenced microphone node.
-    readonly source: MediaStreamAudioSourceNode,
+    readonly mic: Microphone,
     readonly mode: LatencyMode,
-  ) {
-    recorder.port.onmessage = ({ data }) => {
-      if (data.type === 'level') this.onLevel(data.peak)
-      else if (data.type === 'chunk') this.capture?.chunks.push(data.chunk)
-      else if (data.type === 'done') this.finishCapture(data.missing)
-    }
-  }
+  ) {}
 
   static async open(mode: LatencyMode, deviceId?: string): Promise<Engine> {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('The microphone is only available on localhost or over HTTPS.')
-    }
     const ctx = new AudioContext({ latencyHint: mode === 'minimal' ? 0 : 'interactive' })
-    let stream: MediaStream | undefined
     try {
-      // Voice-call processing delays and alters music: it must be off.
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          deviceId: deviceId ? { exact: deviceId } : undefined,
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      })
-      await ctx.audioWorklet.addModule(workletUrl)
+      const mic = await Microphone.open(ctx, deviceId)
       await ctx.resume()
-      const source = ctx.createMediaStreamSource(stream)
-      const recorder = new AudioWorkletNode(ctx, 'melo-recorder', {
-        channelCount: 1,
-        channelCountMode: 'explicit',
-        outputChannelCount: [1],
-      })
-      // The recorder outputs silence; it is connected only so that it keeps running.
-      source.connect(recorder).connect(ctx.destination)
-      return new Engine(ctx, stream, recorder, source, mode)
+      return new Engine(ctx, mic, mode)
     } catch (e) {
-      stream?.getTracks().forEach((t) => t.stop())
       await ctx.close()
       throw e
     }
   }
 
+  set onLevel(listener: (peak: number) => void) {
+    this.mic.onLevel = listener
+  }
+
   async close() {
     this.stopPlayback()
-    this.stream.getTracks().forEach((t) => t.stop())
-    if (this.capture) this.finishCapture(0)
+    this.mic.close()
     await this.ctx.close()
   }
 
   get track() {
-    return this.stream.getAudioTracks()[0]
+    return this.mic.track
   }
 
-  /** What the browser claims, used only until the device has been calibrated. */
   get reportedLatencyMs(): number {
-    const input = (this.track.getSettings() as { latency?: number }).latency ?? 0
-    return 1000 * (this.ctx.baseLatency + (this.ctx.outputLatency || 0) + input)
+    return this.mic.reportedLatencyMs
   }
 
   /** Identifies a setup: a calibration is only valid for the same one. */
@@ -119,25 +65,12 @@ export class Engine {
     return [this.track.label, this.ctx.sampleRate, this.mode].join('|')
   }
 
-  private finishCapture(missing: number) {
-    const capture = this.capture
-    if (!capture) return
-    this.capture = null
-    const samples = new Float32Array(capture.chunks.reduce((n, c) => n + c.length, 0))
-    let at = 0
-    for (const c of capture.chunks) {
-      samples.set(c, at)
-      at += c.length
-    }
-    capture.resolve({ samples, missing })
+  calibrate(): Promise<Measurement> {
+    return calibrate(this.mic)
   }
 
-  private record(startFrame: number, endFrame?: number) {
-    if (this.capture) throw new Error('A recording is already in progress.')
-    return new Promise<{ samples: Float32Array; missing: number }>((resolve) => {
-      this.capture = { chunks: [], resolve }
-      this.recorder.port.postMessage({ type: 'start', startFrame, endFrame })
-    })
+  verify(latencyMs: number): Promise<Verification> {
+    return verify(this.mic, latencyMs)
   }
 
   /** A start point slightly ahead, on a whole frame. */
@@ -159,51 +92,6 @@ export class Engine {
     return node
   }
 
-  /** Plays test sweeps and returns the delay of each one that came back through the microphone. */
-  private async measureLags(count: number): Promise<number[]> {
-    const sr = this.ctx.sampleRate
-    const probe = makeProbe(sr)
-    const spacing = Math.round(PROBE_SPACING_S * sr)
-    const maxLag = Math.round(MAX_LATENCY_S * sr)
-    const buffer = this.ctx.createBuffer(1, count * spacing, sr)
-    for (let i = 0; i < count; i++) buffer.getChannelData(0).set(probe, i * spacing)
-
-    const start = this.nextFrame()
-    this.play(buffer, start, 0.7)
-    const { samples } = await this.record(start, start + count * spacing + probe.length)
-    const matches = Array.from({ length: count }, (_, i) => findProbe(samples, probe, i * spacing, maxLag))
-    return matches.filter((m) => m.confidence >= MIN_CONFIDENCE).map((m) => (m.lag / sr) * 1000)
-  }
-
-  async calibrate(count = 8): Promise<Measurement> {
-    const lags = await this.measureLags(count)
-    if (lags.length < count * 0.75) {
-      throw new Error(
-        `Test signal not picked up clearly (${lags.length} of ${count}). Turn up the volume and move the headphones or speaker closer to the microphone.`,
-      )
-    }
-    return {
-      latencyMs: median(lags),
-      spreadMs: Math.max(...lags) - Math.min(...lags),
-      detected: lags.length,
-      sent: count,
-    }
-  }
-
-  /** Repeats the measurement and reports what is left once `latencyMs` is compensated. */
-  async verify(latencyMs: number, count = 20): Promise<Verification> {
-    const errors = (await this.measureLags(count)).map((l) => l - latencyMs)
-    if (!errors.length) throw new Error('No test signal detected. Check the volume and the microphone.')
-    const maxErrorMs = Math.max(...errors.map(Math.abs))
-    return {
-      meanErrorMs: errors.reduce((a, b) => a + b, 0) / errors.length,
-      maxErrorMs,
-      detected: errors.length,
-      sent: count,
-      passed: errors.length >= count * 0.75 && maxErrorMs < TARGET_MS,
-    }
-  }
-
   /**
    * Plays the backing and existing takes after a four-click count-in and records the microphone.
    * Resolves when `stop` is called or when the backing ends.
@@ -217,10 +105,10 @@ export class Engine {
     this.playMix(backing, takes, start)
 
     const tail = Math.ceil((latencyMs / 1000) * sr)
-    const result = this.record(start, start + backing.length + tail)
+    const result = this.mic.record(start, start + backing.length + tail)
     const stop = () => {
       const now = Math.max(start, this.nextFrame(0))
-      this.recorder.port.postMessage({ type: 'stop', endFrame: now + tail })
+      this.mic.stop(now + tail)
       this.stopPlayback()
     }
     return { result, stop }

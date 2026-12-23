@@ -51,9 +51,12 @@ The target is an error under 10 ms after correction. The report contains your br
 | --- | --- |
 | `src/audio/recorder.worklet.js` | Captures the microphone on the audio thread, accurate to the frame |
 | `src/audio/dsp.ts` | Generates the test signal and measures its delay |
-| `src/audio/engine.ts` | Playback, calibration, takes and mixing |
+| `src/audio/calibration.ts` | Measures and checks the total delay |
+| `src/studio/` | Studio engine: tracks, clips, mixer, effects, import, export and saving ([guide](docs/ENGINE.md)) |
 | `src/audio/wav.ts` | 24-bit WAV export |
 | `src/App.tsx` | User interface |
+
+The studio engine is ready but not yet connected to the interface, which is being redesigned.
 
 The app plays short sounds, finds them again in the microphone signal and works out the total delay. Each take is then moved earlier by that amount. The delay can change every time audio starts, so you need to recalibrate in each session.
 
@@ -76,4 +79,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[Mozilla Public License 2.0](LICENSE): you are free to use and modify the code. If you distribute files from this project that you have changed, those files must stay open under the same license.
+[Mozilla Public License 2.0](LICENSE): you are free to use and modify the code. If you distribute files from this project that you have changed, those files must stay open under the same license. The app also includes [third-party software](public/third-party-licenses.txt).

@@ -9,9 +9,14 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:e2e": "node e2e/loopback.mjs"
+    "test:e2e": "node e2e/loopback.mjs && node e2e/studio.mjs",
+    "bench": "node e2e/capacity.mjs"
   },
   "dependencies": {
+    "@mediabunny/flac-encoder": "^1.66.8",
+    "@mediabunny/mp3-encoder": "^1.66.8",
+    "fflate": "^0.8.4",
+    "mediabunny": "^1.66.8",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

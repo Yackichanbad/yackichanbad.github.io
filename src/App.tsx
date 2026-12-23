@@ -334,7 +334,8 @@ export function App() {
         </p>
         <p>
           <a href={REPO}>Source code</a> · <a href={`${REPO}/blob/main/CONTRIBUTING.md`}>Get involved</a> ·{' '}
-          <a href={`${REPO}/issues`}>Report a problem</a> · <a href={`${REPO}/blob/main/LICENSE`}>MPL 2.0 license</a>
+          <a href={`${REPO}/issues`}>Report a problem</a> · <a href={`${REPO}/blob/main/LICENSE`}>MPL 2.0 license</a> ·{' '}
+          <a href="./third-party-licenses.txt">Third-party licenses</a>
         </p>
       </footer>
     </main>
