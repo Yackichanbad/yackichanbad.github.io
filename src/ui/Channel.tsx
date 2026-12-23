@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import * as edit from '../studio/edit'
-import type { Effects, Track } from '../studio/model'
+import type { Effects, Track, Tune } from '../studio/model'
+import { SCALES, type Scale } from '../studio/tune'
 import { arrowSteps, drag, Knob, PanSlider, Switch } from './controls'
 import { clamp, formatPan } from './format'
 import { Icon, TrackIcon, trackIcon } from './icons'
 import { trackColor, withColor } from './look'
 import {
-  compressor, compressorAmount, deEsser, deEsserAmount, ECHO_BEATS, echoAmount, echoMix, gate, gateAmount, matchStyle, STYLES,
+  compressor, compressorAmount, deEsser, deEsserAmount, ECHO_BEATS, echoAmount, echoMix, gate, gateAmount, KEYS, matchStyle, STYLES, TUNE_STYLES,
 } from './presets'
 import { useSession } from './session'
 import { prepare } from './waveform'
@@ -66,6 +67,7 @@ export function Channel() {
             <h3>EQ<Switch label="EQ" on={effects.eq.on} onChange={(on) => set({ eq: { ...effects.eq, on } })} /></h3>
             <Equalizer track={track} onChange={(eq, group) => set({ eq: { ...effects.eq, ...eq, on: true } }, group)} onEnd={end} />
           </div>
+          <TunePanel track={track} />
           {knobs.map(([label, value, change]) => (
             <div className="panel effect" key={label}>
               <h3>{label}</h3>
@@ -99,6 +101,34 @@ export function Channel() {
         </div>
       )}
     </section>
+  )
+}
+
+function TunePanel({ track }: { track: Track }) {
+  const { studio, state } = useSession()
+  const { tune } = track
+  const set = (change: Partial<Tune>) => studio.edit((p) => edit.updateTrack(p, track.id, { tune: { ...tune, ...change } }))
+  const style = TUNE_STYLES.findIndex((s) => s.amount === tune.amount && s.speedMs === tune.speedMs)
+  const toggle = (on: boolean) => {
+    // The song has one key: start from the one already chosen for another voice.
+    const other = state.project.tracks.find((t) => t.id !== track.id && t.tune.on)?.tune
+    set(on ? { on, ...(other && { key: other.key, scale: other.scale }), ...(style < 0 && { amount: 1, speedMs: 60 }) } : { on })
+  }
+  return (
+    <div className="panel tune">
+      <h3>Tune<Switch label="Tune" on={tune.on} onChange={toggle} /></h3>
+      <select aria-label="Key" value={tune.key} disabled={!tune.on} onChange={(e) => set({ key: +e.target.value })}>
+        {KEYS.map((name, i) => <option key={name} value={i}>{name}</option>)}
+      </select>
+      <select aria-label="Scale" value={tune.scale} disabled={!tune.on} onChange={(e) => set({ scale: e.target.value as Scale })}>
+        {Object.keys(SCALES).map((name) => <option key={name} value={name}>{name[0].toUpperCase() + name.slice(1)}</option>)}
+      </select>
+      <select aria-label="Tuning style" value={style} disabled={!tune.on} onChange={(e) => { const { amount, speedMs } = TUNE_STYLES[+e.target.value]; set({ amount, speedMs }) }}>
+        {style < 0 && <option value={-1}>Custom</option>}
+        {TUNE_STYLES.map((s, i) => <option key={s.name} value={i}>{s.name}</option>)}
+      </select>
+      <span className="quiet" role="status">{tune.on && state.tuning ? 'Preparing…' : ''}</span>
+    </div>
   )
 }
 

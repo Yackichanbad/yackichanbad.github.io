@@ -45,7 +45,10 @@ export function App() {
     const timer = setTimeout(() => setMessage(''), 5000)
     return () => clearTimeout(timer)
   }, [message])
-  const goHome = useCallback(() => setHome(true), [])
+  const goHome = useCallback(() => {
+    setMessage('') // It was about the studio.
+    setHome(true)
+  }, [])
 
   return (
     <>
@@ -257,6 +260,7 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
         {state.problem && (
           <div className="problem" role="alert">
             <span>{state.problem}</span>
+            {state.saving === 'failed' && <button className="button small" onClick={() => setDialog('export')}>Export a copy</button>}
             <button className="button small" onClick={() => studio.dismissProblem()}>Dismiss</button>
           </div>
         )}
@@ -297,8 +301,6 @@ function EmptyProject() {
   )
 }
 
-const SAVING = { saved: 'Saved on this device', saving: 'Saving…', failed: 'Not saved' }
-
 function TopBar() {
   const { studio, state, view, setView, setDialog, goHome, attempt, appearance } = useSession()
   const { project } = state
@@ -321,7 +323,7 @@ function TopBar() {
             else if (name !== project.name) studio.edit((p) => ({ ...p, name }))
           }}
         />
-        <span className="quiet saving" role="status">{SAVING[state.saving]}</span>
+        <span className="quiet saving" role="status">{state.saving === 'saving' ? 'Saving…' : state.saving === 'failed' ? 'Not saved' : `Saved in ${state.folder ?? 'this browser'}`}</span>
       </div>
       <Segments<View> label="View" value={view} onChange={setView} options={[['arrange', 'Arrange'], ['mix', 'Mix'], ['stage', 'Stage']]} />
       <div className="actions">

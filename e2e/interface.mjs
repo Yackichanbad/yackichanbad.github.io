@@ -212,7 +212,7 @@ try {
   await page.keyboard.up('Control')
   await page.keyboard.type('First song')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => document.querySelector('.saving').textContent.startsWith('Saved'))
+  await page.waitForFunction(() => document.querySelector('.saving').textContent === 'Saved in this browser')
   await page.reload()
   await page.waitForSelector('.project')
   await shot('home')
@@ -241,6 +241,31 @@ try {
   check(lit >= 2, 'a part of another take can be dropped into the voice')
   await click('Hide takes')
   check((await count('.row.take')) === 0, 'takes fold away')
+
+  await click('Adjust')
+  await click('Tune')
+  await page.select('[aria-label="Key"]', '9')
+  await page.select('[aria-label="Scale"]', 'minor')
+  await page.waitForFunction(() => !/Preparing/.test(document.querySelector('.tune').textContent), { timeout: 60000 })
+  await shot('tune')
+  check((await page.$eval('[aria-label="Scale"]', (s) => s.value)) === 'minor' && (await count('.problem')) === 0, 'a voice can be tuned to a key')
+  await click('Close')
+
+  // The folder picker cannot be driven by a test: a private folder of the browser replaces it.
+  await page.evaluate(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('My music', { create: true })
+  })
+  await click('Projects')
+  await button('Choose a folder')
+  await shot('folder')
+  await click('Choose a folder')
+  await button('Change folder')
+  await page.waitForFunction(() => document.querySelectorAll('.project').length === 1)
+  await shot('folder-chosen')
+  check((await text('.project b')) === 'First song', 'projects move to the chosen folder')
+  await page.click('.project')
+  await page.waitForFunction(() => document.querySelector('.saving')?.textContent === 'Saved in My music')
+  check((await count('.clip')) > 1, 'a project opens from the folder')
 
   await page.setViewport({ width: 390, height: 844, hasTouch: true, isMobile: true })
   await page.goto('http://localhost:4179/') // Emulating a phone may reload the page.

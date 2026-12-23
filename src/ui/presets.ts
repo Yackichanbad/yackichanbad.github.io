@@ -44,6 +44,16 @@ export const echoAmount = (d: Effects['delay']) => (d.on ? knob(d.mix / 0.006) :
 
 const knob = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
 
+export const KEYS = ['C', 'C♯ / D♭', 'D', 'D♯ / E♭', 'E', 'F', 'F♯ / G♭', 'G', 'G♯ / A♭', 'A', 'A♯ / B♭', 'B']
+
+/** How strongly the voice is pulled to the notes. */
+export const TUNE_STYLES: { name: string; amount: number; speedMs: number }[] = [
+  { name: 'Gentle', amount: 0.6, speedMs: 100 },
+  { name: 'Natural', amount: 1, speedMs: 60 },
+  { name: 'Tight', amount: 1, speedMs: 20 },
+  { name: 'Robot', amount: 1, speedMs: 0 },
+]
+
 /** Echo times that follow the tempo, in beats. */
 export const ECHO_BEATS: [label: string, beats: number][] = [['Short', 0.5], ['Bouncing', 0.75], ['On the beat', 1], ['Long', 1.5]]
 

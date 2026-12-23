@@ -24,8 +24,9 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
 type Content = 'mix' | 'stems' | 'project'
 
 export function ExportDialog({ onClose }: { onClose: () => void }) {
-  const { studio, notify } = useSession()
-  const [content, setContent] = useState<Content>('mix')
+  const { studio, state, notify } = useSession()
+  // When saving fails, what matters is a copy of the whole project.
+  const [content, setContent] = useState<Content>(state.saving === 'failed' ? 'project' : 'mix')
   const [format, setFormat] = useState<ExportFormat>('wav24')
   const [available, setAvailable] = useState<ExportFormat[]>(['wav24', 'wav16', 'wav32'])
   const [working, setWorking] = useState(false)

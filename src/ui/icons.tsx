@@ -12,6 +12,7 @@ const CONTROLS = {
   loop: 'M7 7h8a5 5 0 0 1 0 10H9a5 5 0 0 1-4.5-7M9 4L6 7l3 3',
   metronome: 'M9 4h6l3 16H6zM12 15l6-9',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
+  folder: 'M3 6h6l2 2.5h10V19H3z',
   plus: 'M12 5v14M5 12h14',
   up: 'M6 15l6-6 6 6',
   down: 'M6 9l6 6 6-6',

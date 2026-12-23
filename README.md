@@ -17,6 +17,7 @@ A free, open source music studio that runs in the browser. Record your voice, si
 - **Import** a song or stems (WAV, FLAC, MP3, Opus, M4A) and sing over them.
 - **Edit** by dragging: move, trim, fade, split, duplicate, loop, undo.
 - **Mix** with volume, pan, mute, solo, a visual EQ, noise clean-up, softer "s" sounds, a compressor, reverb and echo, or pick a voice style in one click.
+- **Tune** a voice to the key of the song, from gentle to robotic.
 - **Export** the mix, every track, or the whole project as a `.melo` file.
 - **Four looks**, day and night, and four icon sets. Tell us which ones you prefer.
 
@@ -30,14 +31,18 @@ What comes next, in order: [docs/ROADMAP.md](docs/ROADMAP.md).
 | Safari and Firefox | Not tested yet. Some export formats may be missing. |
 | Phones and tablets | The layout adapts, but recording is not tested yet. |
 
-Saving straight into a folder of your computer is planned. Only Chrome and Edge allow it, so other browsers will keep using the browser storage and `.melo` files.
+Saving straight into a folder of your computer works in Chrome and Edge only, because other browsers do not allow it. They use the browser storage and `.melo` files.
 
 ## Where your work is saved
 
-Projects save themselves in the browser, on your device, and takes are written about once per second while you record. Two things to know:
+**In Chrome and Edge, choose a working folder on the first screen.** Each project gets its own subfolder, with its recordings as ordinary audio files, and saves itself as you work. Next time, open the same folder and carry on. Copy the folder to back up your music.
 
-- **Clearing the browser data erases your projects.** Use **Export**, then **Complete project**, to keep a `.melo` copy.
-- **Projects belong to the address of the site.** Move them to another computer or browser with a `.melo` file.
+**Without a folder**, projects save themselves in the browser, on your device. Two things to know:
+
+- **Clearing the browser data erases these projects.** Use **Export**, then **Complete project**, to keep a `.melo` copy.
+- **They belong to the address of the site.** Move them to another computer or browser with a `.melo` file.
+
+While you record, takes are written about once per second, so a crash costs a second at most.
 
 In Chrome and Edge, you can install the studio as an app from the address bar.
 
