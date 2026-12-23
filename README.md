@@ -2,7 +2,7 @@
 
 A free, open source music studio that runs in the browser. Record your voice, sing over a song, mix and export. Your music stays on your device: no account, no server, no ads.
 
-**[Open the studio](https://yanickimhof.github.io/melo-studios/)** · [Try the design preview](https://yanickimhof.github.io/melo-studios/mockup/)
+**[Open the studio](https://melostudios.github.io/)** · [Try the design preview](https://melostudios.github.io/mockup/)
 
 ![The studio, with eight tracks](docs/images/studio.png)
 
@@ -11,9 +11,12 @@ A free, open source music studio that runs in the browser. Record your voice, si
 ## What it does today
 
 - **Record** on any track, with a count-in, over the rest of the song. The delay of your computer is measured and removed.
+- **Keep every take.** Turn on the loop and sing a verse several times, then drag across the takes to pick the best parts.
+- **Hear yourself** with effects while you sing, on headphones. The browser adds a short delay, and the app shows how long it is.
+- **Choose your gear:** microphone or audio interface, input on that interface, and headphones (Chrome and Edge).
 - **Import** a song or stems (WAV, FLAC, MP3, Opus, M4A) and sing over them.
 - **Edit** by dragging: move, trim, fade, split, duplicate, loop, undo.
-- **Mix** with volume, pan, mute, solo, a visual EQ, a compressor and reverb, or pick a voice style in one click.
+- **Mix** with volume, pan, mute, solo, a visual EQ, noise clean-up, softer "s" sounds, a compressor, reverb and echo, or pick a voice style in one click.
 - **Export** the mix, every track, or the whole project as a `.melo` file.
 - **Four looks**, day and night, and four icon sets. Tell us which ones you prefer.
 

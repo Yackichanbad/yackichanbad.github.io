@@ -18,6 +18,9 @@ export interface Session {
   armedId: string | undefined
   /** Selected clips. */
   clipIds: string[]
+  /** The track whose takes are unfolded on the timeline. */
+  takesId: string | null
+  showTakes: (trackId: string | null) => void
   setView: (view: View) => void
   setDialog: (dialog: DialogName | null) => void
   setAppearance: (appearance: Appearance) => void
@@ -65,6 +68,16 @@ export function useFrame(callback: () => void) {
     }
     return () => void frameCallbacks.delete(run)
   }, [])
+}
+
+/** Turns browser errors into something a musician can act on. */
+export function explain(error: unknown): string {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') return 'Microphone access was denied. Allow it in your browser settings.'
+    if (error.name === 'NotFoundError') return 'No microphone found. Connect one, then try again.'
+    if (error.name === 'NotReadableError') return 'Another application is using this microphone. Close it, then try again.'
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 export function saveFile(file: File) {

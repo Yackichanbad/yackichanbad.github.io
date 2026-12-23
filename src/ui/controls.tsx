@@ -215,8 +215,8 @@ export function Knob(props: {
   )
 }
 
-export function Switch({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
-  return <button className="switch" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />
+export function Switch({ label, on, disabled, onChange }: { label: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
+  return <button className="switch" disabled={disabled} role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />
 }
 
 export function MuteSoloArm({ track }: { track: Track }) {

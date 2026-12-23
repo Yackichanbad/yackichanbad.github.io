@@ -12,10 +12,10 @@ One list, in order of priority. Voice comes first. The team works from the top, 
 | 6 | Export the mix and separate tracks | Yes | WAV only |
 | 7 | Save projects on the device | Yes, in the browser | No |
 | 8 | Work in a folder of the computer (Chrome and Edge) | In progress | No |
-| 9 | Keep several takes and choose the best parts | In progress | Yes, on the demo voice |
-| 10 | Hear yourself with effects while recording | In progress | No |
-| 11 | Clean up a voice: noise, harsh "s" sounds | In progress | Noise only |
-| 12 | Echo | In progress | Yes |
+| 9 | Keep several takes and choose the best parts | Yes | Yes, on the demo voice |
+| 10 | Hear yourself with effects while recording | Yes | No |
+| 11 | Clean up a voice: noise, harsh "s" sounds | Yes | Noise only |
+| 12 | Echo | Yes | Yes |
 | 13 | Pitch correction in the key of the song | Next | Yes |
 | 14 | Harmonies, doubling, character voices | Planned | Yes |
 | 15 | Saturation, chorus | Planned | Yes |

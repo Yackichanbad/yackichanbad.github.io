@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { newProject, newTrack, parseProject } from '../src/studio/model'
 import { dbToGain, dbToTravel, formatBar, formatDb, formatPan, formatTime, gainToDb, MIN_DB, travelToDb } from '../src/ui/format'
 import { trackIcon } from '../src/ui/icons'
-import { compression, compressionAmount, matchStyle, STYLES } from '../src/ui/presets'
+import {
+  compressor, compressorAmount, deEsser, deEsserAmount, echoAmount, echoMix, gate, gateAmount, matchStyle, STYLES,
+} from '../src/ui/presets'
 
 describe('faders', () => {
   it('converts between travel and level both ways', () => {
@@ -42,8 +44,18 @@ describe('voice styles', () => {
       expect(matchStyle(saved.effects)).toBe(style.name)
     }
   })
-  it('reads the compressor knob back', () => {
-    for (const amount of [0, 33, 100]) expect(compressionAmount({ on: true, ...compression(amount) })).toBe(amount)
+  it('tells apart two sounds that differ by a single effect', () => {
+    const [style] = STYLES
+    expect(matchStyle({ ...style.effects, delay: { ...style.effects.delay, on: true } })).toBeUndefined()
+  })
+  it('reads every knob back, and switches the effect off at zero', () => {
+    for (const amount of [0, 33, 100]) {
+      expect(compressorAmount(compressor(amount))).toBe(amount)
+      expect(gateAmount(gate(amount))).toBe(amount)
+      expect(deEsserAmount(deEsser(amount))).toBe(amount)
+      expect(echoAmount({ seconds: 0.3, feedback: 0.3, ...echoMix(amount) })).toBe(amount)
+    }
+    expect(gate(0).on || compressor(0).on || deEsser(0).on || echoMix(0).on).toBe(false)
   })
 })
 

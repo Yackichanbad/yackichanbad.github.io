@@ -93,7 +93,11 @@ try {
   await page.waitForFunction(() => /ms/.test(document.querySelector('[data-testid=verification]').textContent), { timeout: 60000 })
   console.log('delay', await text('[data-testid=latency]'), '| check', await text('[data-testid=verification]'))
   check((await text('[data-testid=verification]')).includes('on target'), 'the measured delay is on target')
+  await click('Hear yourself with effects')
+  await page.waitForSelector('dialog .switch[aria-pressed=true], dialog .switch[aria-checked=true]')
   await shot('microphone')
+  await click('Hear yourself with effects')
+  check((await count('dialog .switch[aria-pressed=true], dialog .switch[aria-checked=true]')) === 0, 'monitoring can be turned on and off')
   await click('Done')
 
   await click('Record')
@@ -215,6 +219,28 @@ try {
   await page.click('.project')
   await page.waitForFunction(() => document.querySelectorAll('.clip').length === 3)
   check((await page.$eval('.project-name', (i) => i.value)) === 'First song', 'the project reopens after a reload')
+
+  // Sing over a loop: each pass is kept, and a part of an older one can be picked.
+  await click('Loop')
+  await pick(0)
+  await click('Record')
+  await page.waitForSelector('.clip.live')
+  await sleep(19500) // Two passes of 8 s and part of a third.
+  await shot('loop')
+  await click('Stop recording')
+  await page.waitForSelector('.row.take')
+  const takes = await count('.row.take')
+  check(takes >= 3, `singing over a loop keeps every pass (${takes} takes)`)
+  const old = await (await page.$$('.row.take .take-body'))[takes - 2].boundingBox()
+  await page.mouse.move(old.x + old.width * 0.3, old.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(old.x + old.width * 0.6, old.y + 10, { steps: 5 })
+  await page.mouse.up()
+  await shot('takes')
+  const lit = await page.$$eval('.row.take', (rows) => rows.filter((r) => r.querySelector('i')).length)
+  check(lit >= 2, 'a part of another take can be dropped into the voice')
+  await click('Hide takes')
+  check((await count('.row.take')) === 0, 'takes fold away')
 
   await page.setViewport({ width: 390, height: 844, hasTouch: true, isMobile: true })
   await page.goto('http://localhost:4179/') // Emulating a phone may reload the page.

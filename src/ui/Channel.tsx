@@ -5,13 +5,15 @@ import { arrowSteps, drag, Knob, PanSlider, Switch } from './controls'
 import { clamp, formatPan } from './format'
 import { Icon, TrackIcon, trackIcon } from './icons'
 import { trackColor, withColor } from './look'
-import { compression, compressionAmount, matchStyle, STYLES } from './presets'
+import {
+  compressor, compressorAmount, deEsser, deEsserAmount, ECHO_BEATS, echoAmount, echoMix, gate, gateAmount, matchStyle, STYLES,
+} from './presets'
 import { useSession } from './session'
 import { prepare } from './waveform'
 
 /** The bottom panel: everything about the selected track. */
 export function Channel() {
-  const { studio, state, track, appearance, clipIds, removeTrack, splitClips, duplicateClips, removeClips } = useSession()
+  const { studio, state, track, appearance, clipIds, takesId, showTakes, removeTrack, splitClips, duplicateClips, removeClips } = useSession()
   const [adjusting, setAdjusting] = useState(false)
   if (!track) return null
   const { effects } = track
@@ -19,6 +21,15 @@ export function Channel() {
     studio.edit((p) => edit.updateTrack(p, track.id, { effects: { ...effects, ...change } }), group)
   const end = () => studio.endGesture()
   const style = matchStyle(effects)
+  const { delay } = effects
+  const beat = 60 / state.project.tempo
+  const echoTime = ECHO_BEATS.find(([, beats]) => Math.abs(beats * beat - delay.seconds) < 0.001)?.[1] ?? ''
+  const knobs: [label: string, value: number, change: (v: number) => Partial<Effects>][] = [
+    ['Clean up', gateAmount(effects.gate), (v) => ({ gate: gate(v) })],
+    ['Soften S', deEsserAmount(effects.deEsser), (v) => ({ deEsser: deEsser(v) })],
+    ['Compressor', compressorAmount(effects.compressor), (v) => ({ compressor: compressor(v) })],
+    ['Reverb', Math.round(effects.reverb * 100), (v) => ({ reverb: v / 100 })],
+  ]
   const index = state.project.tracks.findIndex((t) => t.id === track.id)
   const reorder = (to: number) => studio.edit((p) => edit.reorderTrack(p, track.id, to))
 
@@ -39,6 +50,11 @@ export function Channel() {
             ))}
           </div>
         )}
+        {track.takes.length > 1 && (
+          <button className="button small takes-button" aria-expanded={takesId === track.id} onClick={() => showTakes(takesId === track.id ? null : track.id)}>
+            {takesId === track.id ? 'Hide takes' : `${track.takes.length} takes`}
+          </button>
+        )}
         <button className="button small adjust" aria-expanded={adjusting} onClick={() => setAdjusting(!adjusting)}>
           {adjusting ? 'Close' : 'Adjust'}
         </button>
@@ -50,19 +66,25 @@ export function Channel() {
             <h3>EQ<Switch label="EQ" on={effects.eq.on} onChange={(on) => set({ eq: { ...effects.eq, on } })} /></h3>
             <Equalizer track={track} onChange={(eq, group) => set({ eq: { ...effects.eq, ...eq, on: true } }, group)} onEnd={end} />
           </div>
+          {knobs.map(([label, value, change]) => (
+            <div className="panel effect" key={label}>
+              <h3>{label}</h3>
+              <Knob label={`${label} amount`} value={value} onEnd={end} onChange={(v, group) => set(change(v), group)} />
+            </div>
+          ))}
           <div className="panel effect">
-            <h3>Compressor<Switch label="Compressor" on={effects.compressor.on} onChange={(on) => set({ compressor: { ...effects.compressor, on } })} /></h3>
+            <h3>Echo</h3>
             <Knob
-              label="Compressor amount" value={compressionAmount(effects.compressor)} onEnd={end}
-              onChange={(v, group) => set({ compressor: { on: true, ...compression(v) } }, group)}
+              label="Echo amount" value={echoAmount(delay)} onEnd={end}
+              onChange={(v, group) => set({ delay: { ...delay, ...echoMix(v) } }, group)}
             />
-          </div>
-          <div className="panel effect">
-            <h3>Reverb</h3>
-            <Knob
-              label="Reverb amount" value={Math.round(effects.reverb * 100)} onEnd={end}
-              onChange={(v, group) => set({ reverb: v / 100 }, group)}
-            />
+            <select
+              aria-label="Echo time" value={echoTime} disabled={!delay.on}
+              onChange={(e) => set({ delay: { ...delay, seconds: +e.target.value * beat } })}
+            >
+              {echoTime === '' && <option value="">Free</option>}
+              {ECHO_BEATS.map(([label, beats]) => <option key={beats} value={beats}>{label}</option>)}
+            </select>
           </div>
           <div className="panel output">
             <h3>Pan</h3>

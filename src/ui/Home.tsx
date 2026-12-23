@@ -5,7 +5,7 @@ import { formatDate } from './format'
 import { Icon } from './icons'
 import { Mark, type Appearance } from './look'
 
-const REPO = 'https://github.com/yanickimhof/melo-studios'
+const REPO = 'https://github.com/melostudios/melostudios.github.io'
 
 /** First screen: create a project, or pick up an earlier one. */
 export function Home({ studio, appearance, onOpen, notify }: {

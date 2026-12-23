@@ -1,6 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import * as edit from '../studio/edit'
-import { clipEnd, projectDuration, snapTime, type Clip, type Track } from '../studio/model'
+import { clipEnd, projectDuration, snapTime, type Clip, type Take, type Track } from '../studio/model'
 import { arrowSteps, drag, Fader, IconButton, MuteSoloArm } from './controls'
 import { clamp } from './format'
 import { TrackIcon, trackIcon } from './icons'
@@ -153,8 +153,9 @@ export function Arrange() {
         </div>
 
         {project.tracks.map((track) => (
+          <Fragment key={track.id}>
           <div
-            key={track.id} data-track={track.id} style={withColor(trackColor(appearance, track.color))}
+            data-track={track.id} style={withColor(trackColor(appearance, track.color))}
             className={`row ${session.track?.id === track.id ? 'selected' : ''} ${track.muted ? 'muted' : ''}`}
           >
             <TrackHeader track={track} />
@@ -177,6 +178,13 @@ export function Arrange() {
               {recordingTrackId === track.id && <LiveTake scale={scale} />}
             </div>
           </div>
+          {session.takesId === track.id && [...track.takes].reverse().map((take) => (
+            <TakeRow
+              key={take.id} take={take} track={track} scale={scale} visible={visible} snap={snap}
+              color={trackColor(appearance, track.color)} grid={grid}
+            />
+          ))}
+          </Fragment>
         ))}
         <div className="playhead" ref={playhead}><i /></div>
       </div>
@@ -339,24 +347,107 @@ function ClipView({ clip, trackId, name, color, scale, visible, selected, snap }
   )
 }
 
+/** One pass recorded on a track. The parts in use are lit; dragging across the take uses that part. */
+function TakeRow({ take, track, scale, visible, snap, color, grid }: {
+  take: Take
+  track: Track
+  scale: number
+  visible: Window
+  snap: ClipProps['snap']
+  color: string
+  grid: CSSProperties
+}) {
+  const { studio, state, select } = useSession()
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const left = take.start * scale
+  const width = Math.max(3, take.duration * scale - 1)
+  const from = clamp(visible.from - left, 0, width)
+  const to = clamp(visible.to - left, 0, width)
+  const peaks = studio.peaks(take.assetId)
+  const { offset } = take
+  useEffect(() => {
+    if (!canvas.current || !peaks || to - from < 1) return
+    const pair = (x: number) => (offset + x / scale) * peaks.rate
+    drawWaveform(canvas.current, to - from, 28, peaks.data, pair(from), pair(to), color)
+  }, [peaks, offset, scale, from, to, color])
+
+  // A clip plays this take when it shows the same audio at the same moment.
+  const used = track.clips.filter((c) => c.assetId === take.assetId && Math.abs(c.offset - c.start - (take.offset - take.start)) < 0.001)
+  const busy = state.recordingTrackId !== null
+  const use = (start?: number, end?: number) => studio.edit((p) => edit.useTake(p, track.id, take.id, start, end), 'take')
+
+  return (
+    <div className="row take" style={withColor(color)}>
+      <div className="track-header">
+        <span className="track-name quiet">{take.name}</span>
+        <button
+          className="remove" aria-label={`Delete ${take.name}`} title="Delete this take" disabled={busy}
+          onClick={() => studio.edit((p) => edit.removeTake(p, track.id, take.id))}
+        >
+          Delete
+        </button>
+      </div>
+      <div className="lane" style={grid}>
+        <button
+          className="take-body" style={{ left, width }} disabled={busy}
+          aria-label={`Use ${take.name}`} title="Click to use this take. Drag to use a part of it."
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            use()
+            studio.endGesture()
+          }}
+          onPointerDown={(e) => {
+            if (e.button) return
+            const origin = e.currentTarget.getBoundingClientRect().left - left
+            const time = (x: number, free: boolean) => snap((x - origin) / scale, free)
+            const first = time(e.clientX, e.altKey)
+            let dragged = false
+            select(track.id)
+            drag(e, (at) => {
+              if (!dragged && Math.abs(at.clientX - e.clientX) < 4) return
+              dragged = true
+              const last = time(at.clientX, at.altKey)
+              use(Math.min(first, last), Math.max(first, last))
+            }, (cancelled) => {
+              if (!dragged && !cancelled) use()
+              studio.endGesture()
+            })
+          }}
+        >
+          {used.map((c) => <i key={c.id} style={{ left: c.start * scale - left, width: c.duration * scale }} />)}
+          <canvas ref={canvas} style={{ left: from }} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** The take being recorded, growing with the playhead. */
 function LiveTake({ scale }: { scale: number }) {
-  const { studio } = useSession()
-  const start = useRef(studio.position)
+  const { studio, state } = useSession()
+  const { loop } = state.project
+  // With the loop on, recording starts at its beginning, wherever the playhead was.
+  const start = useRef(loop.on ? loop.start : studio.position)
+  const pass = useRef({ position: 0, from: 0 })
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   useFrame(() => {
     if (!box.current || !canvas.current) return
-    const width = (studio.position - start.current) * scale
+    const { position, recordingPeaks: peaks } = studio
+    // Back at the start of the loop: a new take begins.
+    if (position < pass.current.position - 0.1) pass.current.from = peaks.length / 2
+    pass.current.position = position
+    const width = Math.max(0, position - start.current) * scale
     box.current.style.width = `${Math.max(3, width)}px`
-    const peaks = studio.recordingPeaks
-    const pairs = peaks.length / 2
-    if (width < 2 || !pairs) return
+    const last = peaks.length / 2
+    const pairs = last - pass.current.from
+    if (width < 2 || pairs < 1) return
     // Long takes only redraw their last part.
     const shown = Math.min(width, 1600)
     canvas.current.style.left = `${width - shown}px`
     const color = getComputedStyle(box.current).getPropertyValue('--record')
-    drawWaveform(canvas.current, shown, WAVE_HEIGHT, peaks, pairs * (1 - shown / width), pairs, color)
+    drawWaveform(canvas.current, shown, WAVE_HEIGHT, peaks, last - (pairs * shown) / width, last, color)
   })
   return (
     <div className="clip live" ref={box} style={{ left: start.current * scale }}>

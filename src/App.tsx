@@ -12,7 +12,7 @@ import { Home } from './ui/Home'
 import { ICON_STYLES, TrackIcon, type IconStyle } from './ui/icons'
 import { applyAppearance, loadAppearance, LOOKS, Mark, type Appearance, type LookName, type Theme } from './ui/look'
 import { Mix, Stage } from './ui/Mix'
-import { SessionContext, useFrame, useSession, type DialogName, type Session, type View } from './ui/session'
+import { explain, SessionContext, useFrame, useSession, type DialogName, type Session, type View } from './ui/session'
 
 const MICROPHONE_KEY = 'melo:microphone'
 
@@ -88,6 +88,7 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
   const [dialog, setDialog] = useState<DialogName | null>(null)
   const [selection, setSelection] = useState<{ trackId?: string; clipIds: string[] }>({ clipIds: [] })
   const [armed, setArmed] = useState<string>()
+  const [takesId, showTakes] = useState<string | null>(null)
   const picker = useRef<HTMLInputElement>(null)
   const starting = useRef(false)
 
@@ -100,10 +101,7 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
 
     const select = (trackId: string | undefined, ids: string[] = []) => setSelection({ trackId, clipIds: ids })
     const attempt = (work: () => unknown) => {
-      Promise.resolve().then(work).catch((e: unknown) => {
-        const denied = e instanceof DOMException && e.name === 'NotAllowedError'
-        notify(denied ? 'Microphone access was denied. Allow it in your browser settings.' : (e as Error).message)
-      })
+      Promise.resolve().then(work).catch((e: unknown) => notify(explain(e)))
     }
     const openMicrophone = async (deviceId?: string) => {
       const wanted = deviceId ?? savedMicrophone()
@@ -131,7 +129,7 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
     }
 
     return {
-      studio, state, appearance, view, track, armedId, clipIds,
+      studio, state, appearance, view, track, armedId, clipIds, takesId, showTakes,
       setView, setDialog, setAppearance, select, notify, attempt, openMicrophone, goHome,
       arm: (id) => {
         setArmed(armedId === id ? undefined : id)
@@ -148,6 +146,8 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
           setArmed(target)
           select(target)
           if (!studio.state.microphone) await openMicrophone()
+          // The singer hears the track being recorded, whichever was open when they turned this on.
+          if (studio.state.monitoringTrackId) studio.setMonitoring(target)
           await studio.record(target, { countInBars: 1 })
           if (!studio.state.calibration) notify('Recording. For exact timing, measure the delay in the microphone settings.')
         } finally {
@@ -180,11 +180,26 @@ function Workspace({ studio, appearance, setAppearance, notify, goHome }: Worksp
       removeClips: () => studio.edit((p) => (clipIds.length ? edit.removeClips(p, clipIds) : p)),
       toggleLoop: () => studio.edit((p) => ({ ...p, loop: { ...p.loop, on: !p.loop.on } })),
     }
-  }, [studio, state, project, appearance, view, selection, armed, setAppearance, notify, goHome])
+  }, [studio, state, project, appearance, view, selection, armed, takesId, setAppearance, notify, goHome])
 
   useEffect(() => {
     if (state.recovered) notify('A take from an interrupted session was recovered.')
   }, [state.recovered, notify])
+
+  // Several takes just came in: unfold them, so that the best parts can be picked.
+  const recorded = useRef<{ id: string; takes: number } | null>(null)
+  useEffect(() => {
+    const takesOf = (id: string) => studio.project.tracks.find((t) => t.id === id)?.takes.length ?? 0
+    if (recordingTrackId) recorded.current = { id: recordingTrackId, takes: takesOf(recordingTrackId) }
+    else if (recorded.current) {
+      const { id, takes } = recorded.current
+      recorded.current = null
+      if (takesOf(id) > Math.max(1, takes)) {
+        showTakes(id)
+        notify('Drag across a take to use that part. Click it to use all of it.')
+      }
+    }
+  }, [studio, recordingTrackId, notify])
 
   const shortcuts = useRef<(e: KeyboardEvent) => void>(() => {})
   shortcuts.current = (e) => {
