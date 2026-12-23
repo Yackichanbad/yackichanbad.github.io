@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-look="minimal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Melo Studios: interactive mockup</title>
+<link rel="icon" href="../icon.svg">
+<link rel="stylesheet" href="../fonts/fonts.css">
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<div id="app" data-view="arrange">
+  <header id="top">
+    <div class="proj"><span id="brand" role="img" aria-label="Melo Studios"></span><input id="pname" aria-label="Project name" value="Night Bus" spellcheck="false"><span id="saved" class="quiet">Demo project</span></div>
+    <div class="seg" id="views" role="group" aria-label="View">
+      <button data-v="arrange" aria-pressed="true">Arrange</button><button data-v="mix" aria-pressed="false">Mix</button><button data-v="stage" aria-pressed="false">Stage</button>
+    </div>
+    <div class="acts">
+      <button class="ib" id="undo" aria-label="Undo" title="Undo (⌘Z)"></button><button class="ib" id="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
+      <button class="ib" id="sounds" aria-label="Sound library" aria-pressed="false" title="Sound library"></button>
+      <button class="ib" id="lyr" aria-label="Lyrics" aria-pressed="false" title="Lyrics"></button>
+      <button class="ib" id="cmd" aria-label="Commands" title="Commands (⌘K)"></button>
+      <button class="ib" id="look" aria-label="Appearance" aria-expanded="false" title="Day, night and styles"></button>
+      <button class="tx" id="imp">Import audio</button><button class="tx main" id="exp">Export</button>
+      <input type="file" id="file" accept="audio/*" multiple hidden>
+    </div>
+  </header>
+  <div id="looks" role="group" aria-label="Appearance" hidden></div>
+  <main>
+    <section id="arrange" aria-label="Arrange">
+      <div id="inner">
+        <div id="rule"><div class="corner"><button class="tx small" id="add">Add track</button><label class="zoom"><span class="sr">Zoom</span><input type="range" id="zoom" min="0" max="100" value="0"></label></div><div id="rlane"><div id="sections"></div><canvas id="ruler"></canvas><div id="loopbar"></div></div></div>
+        <div id="rows"></div>
+        <div id="ph"><i></i></div>
+      </div>
+    </section>
+    <section id="mix" aria-label="Mix" hidden></section>
+    <section id="stage" aria-label="Stage" hidden><canvas id="floor"></canvas><div id="dots"></div><span class="ax" style="left:20px;top:50%">Left</span><span class="ax" style="right:20px;top:50%">Right</span><span class="ax" style="left:50%;top:16px;transform:translateX(-50%)">Further back</span><span class="ax" style="left:50%;bottom:100px;transform:translateX(-50%)">Closer</span></section>
+    <aside id="library" aria-label="Sound library" hidden><h2>Sound library</h2><div id="loops"></div></aside>
+    <aside id="lyrics" aria-label="Lyrics" hidden><h2>Lyrics</h2><div id="lines"></div></aside>
+    <div id="hint"><b>Press play</b> and try a voice style, or record your own voice.</div>
+    <div id="bar" role="toolbar" aria-label="Transport">
+      <button class="ib" id="home" aria-label="Back to start" title="Back to start (Enter)"></button>
+      <button class="ib play" id="play" aria-label="Play" title="Play (Space)"></button>
+      <button class="ib rec" id="rec" aria-label="Record" title="Record (R)"></button>
+      <button class="ib" id="loop" aria-label="Loop" aria-pressed="false" title="Loop this section (L)"></button>
+      <div id="clock" aria-live="off"><b id="pos">1.1</b><span id="tm">0:00.0</span></div>
+      <div class="meta"><span>100 BPM</span><span>4/4</span><span id="keyn">A minor</span></div>
+      <button class="ib" id="met" aria-label="Metronome" aria-pressed="false" title="Metronome (K)"></button>
+      <button class="ib" id="cut" aria-label="Split at playhead" title="Split at playhead (T)"></button>
+    </div>
+  </main>
+  <section id="deck" aria-label="Channel"></section>
+</div>
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script src="audio.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

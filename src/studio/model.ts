@@ -37,6 +37,8 @@ export interface Track {
   id: string
   name: string
   color: number
+  /** Name of the icon picked for the track, or undefined to let the interface choose. */
+  icon?: string
   gain: number
   /** -1 (left) to 1 (right). */
   pan: number
@@ -174,6 +176,7 @@ export function parseProject(data: unknown): Project {
         id: unique(t.id),
         name: text(t.name, 'Track'),
         color: Math.round(number(t.color, 0, 1000, 0)),
+        ...(typeof t.icon === 'string' && /^[a-z-]{1,30}$/.test(t.icon) ? { icon: t.icon } : {}),
         gain: number(t.gain, 0, 4, 1),
         pan: number(t.pan, -1, 1, 0),
         muted: t.muted === true,
