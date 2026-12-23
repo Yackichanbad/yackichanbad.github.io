@@ -1,13 +1,25 @@
-import type { Project } from './model'
+import type { Asset, Project } from './model'
 
 /** Everything stays on the device, in the browser's own database. */
 const NAME = 'melo-studios'
-const VERSION = 1
+const VERSION = 2
 
 export interface ProjectSummary {
   id: string
   name: string
   modified: number
+}
+
+/** Where projects live: the browser's database, or a folder of the computer (`folder.ts`). */
+export interface ProjectStore {
+  listProjects(): Promise<ProjectSummary[]>
+  saveProject(project: Project): Promise<void>
+  loadProject(id: string): Promise<unknown>
+  deleteProject(id: string): Promise<void>
+  saveAudio(project: Project, asset: Asset, file: Blob): Promise<void>
+  loadAudio(projectId: string, assetId: string): Promise<Blob | undefined>
+  /** Deletes audio that no clip or take uses any more. Only safe when a project has just been opened. */
+  pruneAudio(projectId: string, used: Set<string>): Promise<void>
 }
 
 /** A take being recorded. It outlives a crash until it has safely joined its project. */
@@ -34,13 +46,15 @@ const wait = <T>(request: IDBRequest<T>) =>
 
 const range = (id: string) => IDBKeyRange.bound([id], [id, []])
 
-export class Storage {
+export class Storage implements ProjectStore {
   private constructor(private readonly db: IDBDatabase) {}
 
   static async open(name = NAME): Promise<Storage> {
     const request = indexedDB.open(name, VERSION)
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result
+      db.createObjectStore('settings')
+      if (oldVersion >= 1) return
       db.createObjectStore('projects', { keyPath: 'id' })
       db.createObjectStore('audio')
       db.createObjectStore('sessions', { keyPath: 'id' })
@@ -97,21 +111,33 @@ export class Storage {
     })
   }
 
-  saveAudio(projectId: string, assetId: string, file: Blob): Promise<void> {
-    return this.run(['audio'], 'readwrite', (tx) => void tx.objectStore('audio').put(file, [projectId, assetId]))
+  saveAudio(project: Project, asset: Asset, file: Blob): Promise<void> {
+    return this.run(['audio'], 'readwrite', (tx) => void tx.objectStore('audio').put(file, [project.id, asset.id]))
   }
 
   loadAudio(projectId: string, assetId: string): Promise<Blob | undefined> {
     return this.run(['audio'], 'readonly', (tx) => wait(tx.objectStore('audio').get([projectId, assetId])))
   }
 
-  /** Deletes audio that no clip uses any more. Only safe when a project has just been opened. */
   async pruneAudio(projectId: string, used: Set<string>): Promise<void> {
     await this.run(['audio'], 'readwrite', async (tx) => {
       const store = tx.objectStore('audio')
       for (const key of await wait(store.getAllKeys(range(projectId)))) {
         if (!used.has((key as string[])[1])) store.delete(key)
       }
+    })
+  }
+
+  loadSetting(name: string): Promise<unknown> {
+    return this.run(['settings'], 'readonly', (tx) => wait(tx.objectStore('settings').get(name)))
+  }
+
+  /** Stores a value, or forgets it when undefined. */
+  saveSetting(name: string, value: unknown): Promise<void> {
+    return this.run(['settings'], 'readwrite', (tx) => {
+      const store = tx.objectStore('settings')
+      if (value === undefined) store.delete(name)
+      else store.put(value, name)
     })
   }
 

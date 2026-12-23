@@ -280,8 +280,10 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const text = (v: unknown, fallback: string) => (typeof v === 'string' && v.trim() ? v.slice(0, 200) : fallback)
 const number = (v: unknown, min: number, max: number, fallback: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
+export const isIdentifier = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{1,64}$/.test(v) && v !== '__proto__'
+
 function identifier(v: unknown): string {
-  if (typeof v !== 'string' || !/^[\w-]{1,64}$/.test(v) || v === '__proto__') {
+  if (!isIdentifier(v)) {
     throw new Error('The project file is damaged: bad identifier.')
   }
   return v

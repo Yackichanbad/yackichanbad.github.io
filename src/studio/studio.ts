@@ -4,15 +4,17 @@ import { encodeWav } from '../audio/wav'
 import { packProject, PROJECT_EXTENSION, unpackProject, usedAssets, zipFiles } from './archive'
 import { decodeAudio, encodeAudio, EXPORT_FORMATS, type ExportFormat } from './codecs'
 import * as edits from './edit'
+import { folderSupported, FolderStore, pickFolder, type FolderHandle } from './folder'
 import { History } from './history'
 import { Mixer, effectsTail } from './mixer'
 import { MIN_CLIP, newId, newProject, newTrack, parseProject, projectDuration, type Asset, type Project } from './model'
 import { appendPeaks, computePeaks, type Peaks } from './peaks'
 import { scheduleTrack } from './schedule'
-import { Storage, type ProjectSummary, type RecordingSession } from './storage'
+import { Storage, type ProjectStore, type ProjectSummary, type RecordingSession } from './storage'
 import { MIN_LOOP, Transport } from './transport'
 
 const SAVE_DELAY_MS = 400
+const FOLDER_SETTING = 'folder'
 
 export interface StudioState {
   project: Project
@@ -25,6 +27,10 @@ export interface StudioState {
   saving: 'saved' | 'saving' | 'failed'
   /** Last background problem to show, such as a full disk. */
   problem: string | null
+  /** Name of the folder of the computer where projects are kept, or null for the browser's storage. */
+  folder: string | null
+  /** The folder is known but not available, usually because the browser wants a click first: `reconnectFolder`. */
+  folderNeedsPermission: boolean
   /** Audio devices. Browsers hide their names until the microphone has been allowed once. */
   inputs: AudioDevice[]
   outputs: AudioDevice[]
@@ -71,6 +77,7 @@ export class Studio {
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saveQueue: Promise<void> = Promise.resolve()
   private releaseLock: () => void = () => {}
+  private projects: ProjectStore
   private mic: Microphone | null = null
   private slippedAtCalibration = 0
   private stopTake: (() => void) | null = null
@@ -86,6 +93,7 @@ export class Studio {
     private readonly storage: Storage,
     private history: History<Project>,
   ) {
+    this.projects = storage
     this.transport = new Transport(ctx, mixer, (id) => this.buffers.get(id))
     this.transport.onEnd = () => this.set({ playing: false })
     this.current = {
@@ -97,6 +105,8 @@ export class Studio {
       canRedo: false,
       saving: 'saved',
       problem: null,
+      folder: null,
+      folderNeedsPermission: false,
       inputs: [],
       outputs: [],
       microphone: null,
@@ -119,6 +129,7 @@ export class Studio {
     const ctx = new AudioContext({ latencyHint: options.latencyHint ?? 'interactive' })
     const studio = new Studio(ctx, await Mixer.create(ctx), storage, new History(newProject()))
     await studio.adopt(studio.project, false)
+    await studio.restoreFolder()
     // Ask the browser not to evict the projects when it runs low on space.
     void navigator.storage?.persist?.()
     return studio
@@ -505,7 +516,7 @@ export class Studio {
     const asset: Asset = {
       id: newId(), name, type: file.type.startsWith('audio/') ? file.type : 'audio/wav', duration: buffer.duration,
     }
-    await this.storage.saveAudio(this.project.id, asset.id, file)
+    await this.projects.saveAudio(this.project, asset, file)
     this.buffers.set(asset.id, buffer)
     return asset
   }
@@ -577,7 +588,7 @@ export class Studio {
   async exportProject(): Promise<File> {
     await this.flush()
     const { project } = this
-    const file = await packProject(project, (id) => this.storage.loadAudio(project.id, id))
+    const file = await packProject(project, (id) => this.projects.loadAudio(project.id, id))
     return new File([file], `${this.fileName}.${PROJECT_EXTENSION}`, { type: 'application/zip' })
   }
 
@@ -588,7 +599,7 @@ export class Studio {
   // --- Projects --------------------------------------------------------------------------------
 
   listProjects(): Promise<ProjectSummary[]> {
-    return this.storage.listProjects()
+    return this.projects.listProjects()
   }
 
   async createProject(name?: string) {
@@ -598,7 +609,7 @@ export class Studio {
 
   async openProject(id: string) {
     if (id === this.project.id) return
-    const project = parseProject(await this.storage.loadProject(id))
+    const project = parseProject(await this.projects.loadProject(id))
     await this.leave()
     await this.adopt(project, true)
   }
@@ -608,10 +619,10 @@ export class Studio {
     const { project, audio } = await unpackProject(file)
     await this.leave()
     try {
-      for (const [id, data] of audio) await this.storage.saveAudio(project.id, id, data)
-      await this.storage.saveProject(project)
+      for (const [id, data] of audio) await this.projects.saveAudio(project, project.assets[id], data)
+      await this.projects.saveProject(project)
     } catch (e) {
-      await this.storage.deleteProject(project.id)
+      await this.projects.deleteProject(project.id)
       throw e
     }
     await this.adopt(project, true)
@@ -621,8 +632,109 @@ export class Studio {
     if (id === this.project.id) throw new Error('Open another project before deleting this one.')
     const release = await lock(id)
     if (!release) throw new Error('This project is open in another tab.')
-    await this.storage.deleteProject(id)
-    release()
+    try {
+      await this.projects.deleteProject(id)
+    } finally {
+      release()
+    }
+  }
+
+  // --- Folder of the computer ------------------------------------------------------------------
+
+  /** Whether projects can be kept in a folder of the computer: Chrome and Edge only. */
+  readonly folderSupported = folderSupported
+
+  /**
+   * Asks for a folder and keeps every project there from now on. Projects so far kept in the
+   * browser move to it. Call it from a click. Returns false if the person changes their mind.
+   */
+  async chooseFolder(): Promise<boolean> {
+    this.refuseWhileRecording()
+    const handle = await pickFolder()
+    if (!handle) return false
+    await this.connectFolder(handle)
+    await this.storage.saveSetting(FOLDER_SETTING, handle)
+    return true
+  }
+
+  /** Asks again for access to the folder used last time. Call it from a click. */
+  async reconnectFolder(): Promise<boolean> {
+    this.refuseWhileRecording()
+    const handle = (await this.storage.loadSetting(FOLDER_SETTING)) as FolderHandle | undefined
+    if (!handle || (await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return false
+    await this.connectFolder(handle)
+    return true
+  }
+
+  /** Goes back to the storage of the browser. The folder and its projects stay as they are. */
+  async forgetFolder() {
+    await this.leave()
+    if (this.projects !== this.storage) {
+      this.projects = this.storage
+      await this.adopt(newProject(), false)
+    }
+    await this.storage.saveSetting(FOLDER_SETTING, undefined)
+    this.set({ folder: null, folderNeedsPermission: false })
+  }
+
+  private async restoreFolder() {
+    const handle = (await this.storage.loadSetting(FOLDER_SETTING)) as FolderHandle | undefined
+    if (!handle) return
+    if ((await handle.queryPermission({ mode: 'readwrite' })) === 'granted') {
+      await this.connectFolder(handle).catch((e) => {
+        this.set({ folderNeedsPermission: true })
+        this.fail(e)
+      })
+    } else this.set({ folderNeedsPermission: true })
+  }
+
+  private async connectFolder(handle: FolderHandle) {
+    await this.leave()
+    const store = new FolderStore(handle)
+    await store.listProjects() // Fails now, rather than at the first save, if the folder is gone.
+    if (this.projects !== this.storage) await this.adopt(newProject(), false)
+    else await this.moveProjects(store)
+    this.projects = store
+    this.set({ folder: handle.name, folderNeedsPermission: false })
+  }
+
+  /** Moves projects from the browser to a folder. Each is removed only once its copy is complete. */
+  private async moveProjects(to: FolderStore) {
+    const all = await this.storage.listProjects()
+    const current = all.find((p) => p.id === this.project.id)
+    if (current) {
+      await this.moveProject(this.project, to)
+      // Undo could bring back audio that was not in use, and so not moved.
+      this.history = new History(this.project)
+      this.set({ canUndo: false, canRedo: false })
+    }
+    for (const { id, name } of all) {
+      if (id === current?.id) continue
+      const release = await lock(id)
+      if (!release) continue // Open in another tab: it will move next time.
+      try {
+        const project = parseProject(await this.storage.loadProject(id))
+        // After an interrupted move, the copy may have been edited since: keep both.
+        const copy = await to.loadProject(id).catch(() => null)
+        const edited = copy !== null && JSON.stringify(copy) !== JSON.stringify(project)
+        await this.moveProject(edited ? { ...project, id: newId() } : project, to, id)
+      } catch (e) {
+        this.fail(new Error(`"${name}" stays in the browser for now. ${(e as Error).message}`))
+      } finally {
+        release()
+      }
+    }
+  }
+
+  private async moveProject(project: Project, to: FolderStore, from = project.id) {
+    for (const assetId of usedAssets(project)) {
+      const file = await this.storage.loadAudio(from, assetId)
+      if (!file) continue // Already missing: the project says so when it opens.
+      await to.saveAudio(project, project.assets[assetId], file)
+      if ((await to.loadAudio(project.id, assetId))?.size !== file.size) throw new Error('Its audio could not be copied.')
+    }
+    await to.saveProject(project)
+    await this.storage.deleteProject(from)
   }
 
   private async leave() {
@@ -642,9 +754,9 @@ export class Studio {
       if (stored) {
         const used = usedAssets(project)
         sessions = await this.storage.listSessions(project.id)
-        await this.storage.pruneAudio(project.id, used)
+        await this.projects.pruneAudio(project.id, used)
         for (const id of used) {
-          const file = await this.storage.loadAudio(project.id, id)
+          const file = await this.projects.loadAudio(project.id, id)
           if (file) buffers.set(id, await decodeAudio(this.ctx, file))
           else missing.push(project.assets[id].name)
         }
@@ -692,10 +804,10 @@ export class Studio {
   flush(): Promise<void> {
     clearTimeout(this.saveTimer)
     if (this.current.saving === 'saved') return this.saveQueue
-    const { project } = this
+    const { project, projects } = this
     this.saveQueue = this.saveQueue.then(async () => {
       try {
-        await this.storage.saveProject(project)
+        await projects.saveProject(project)
         if (this.project === project) this.set({ saving: 'saved' })
       } catch (e) {
         this.set({ saving: 'failed' })

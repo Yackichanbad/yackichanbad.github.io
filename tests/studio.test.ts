@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { cutSlips } from '../src/audio/microphone'
 import { packProject, unpackProject } from '../src/studio/archive'
 import * as edit from '../src/studio/edit'
+import { fileSafe } from '../src/studio/folder'
 import { History } from '../src/studio/history'
 import { VOICE_PRESETS } from '../src/studio/presets'
 import { loudestChannel, splitPasses, suggestOutput } from '../src/studio/studio'
@@ -169,6 +170,14 @@ describe('gaps inserted by the browser', () => {
     const slips = [{ frame: 98, frames: 3 }, { frame: 102, frames: 2 }, { frame: 106, frames: 1 }, { frame: 200, frames: 4 }]
     expect([...cutSlips(samples, slips, 100)]).toEqual([1, 2, 3, 4, 5])
     expect(cutSlips(samples, [], 100)).toBe(samples)
+  })
+})
+
+describe('names of files on disk', () => {
+  it('work on every system', () => {
+    expect(['A/B: "C"?', '..secret', 'con', 'aux.wav', '  ', 'Été 🎸', 'end. '].map(fileSafe)).toEqual(
+      ['A_B_ _C__', 'secret', 'con_', 'aux.wav_', 'Untitled', 'Été 🎸', 'end'])
+    expect(fileSafe('x'.repeat(300))).toHaveLength(60)
   })
 })
 

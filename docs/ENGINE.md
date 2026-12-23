@@ -47,6 +47,28 @@ studio.edit((p) => edit.useTake(p, trackId, takeId, from, to))
 
 A microphone and headphones plugged into different devices drift apart, slowly but without limit. When `state.suggestedOutput` is set, the microphone has its own headphone output: offer it, because one device has one clock. Otherwise ask the singer to calibrate again from time to time.
 
+## Where projects live
+
+By default in the browser's own storage. In Chrome and Edge (`folderSupported`), the artist can choose a folder of the computer instead:
+
+```ts
+await studio.chooseFolder()      // from a click; browser projects move to the folder
+await studio.reconnectFolder()   // from a click, when state.folderNeedsPermission is true
+await studio.forgetFolder()      // back to the browser's storage
+```
+
+`listProjects`, `openProject`, `createProject` and saving then use the folder. Each project is a readable subfolder:
+
+```
+My song/project.json
+My song/audio/Lead voice 1b4e28ba-….wav
+```
+
+- Changes are saved by themselves, about half a second after each edit.
+- A project folder copied by hand becomes a separate project.
+- Unused recordings stay in `audio` until someone deletes them by hand. Other files are never touched.
+- A take in progress is protected in the browser's storage, then written to the folder when it ends.
+
 Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 
 ## Files
@@ -60,6 +82,7 @@ Times are in seconds, gains are linear (1 is unchanged), pan goes from -1 to 1.
 | `schedule.ts`, `transport.ts` | Clip scheduling, playback, loop, metronome, count-in |
 | `codecs.ts` | Import and export formats |
 | `storage.ts` | Projects, audio and takes in progress, in IndexedDB |
+| `folder.ts` | Projects in a folder of the computer |
 | `archive.ts` | `.melo` project files (a ZIP with `project.json` and the audio) |
 | `presets.ts` | Voice presets |
 | `studio.ts` | Ties everything together |

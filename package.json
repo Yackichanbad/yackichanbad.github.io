@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:e2e": "npm run build && node e2e/interface.mjs && node e2e/studio.mjs && node e2e/voice.mjs",
+    "test:e2e": "npm run build && node e2e/interface.mjs && node e2e/studio.mjs && node e2e/voice.mjs && node e2e/folder.mjs",
     "bench": "node e2e/capacity.mjs"
   },
   "dependencies": {
