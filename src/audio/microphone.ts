@@ -22,7 +22,6 @@ export type InputChannel = number | null
 
 /** A microphone attached to an audio context, recording on exact frames of its clock. */
 export class Microphone {
-  onLevel: (peak: number) => void = () => {}
   /** Called when the device is unplugged. */
   onLost: () => void = () => {}
   /** Frames of delay the browser has added since the device was opened. The latency grows with it. */
@@ -54,8 +53,7 @@ export class Microphone {
     this.selectChannel(null)
     this.track.addEventListener('ended', () => this.onLost())
     recorder.port.onmessage = ({ data }) => {
-      if (data.type === 'level') this.onLevel(data.peak)
-      else if (data.type === 'slip') {
+      if (data.type === 'slip') {
         this.slipped += data.frames
         this.pending?.slips.push(data)
       } else if (data.type === 'chunk') {

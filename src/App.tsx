@@ -1,343 +1,400 @@
-import { useEffect, useRef, useState } from 'react'
-import { makeBacking } from './audio/backing'
-import { Engine, TARGET_MS, type LatencyMode, type Measurement, type Take, type Verification } from './audio/engine'
-import { encodeWav } from './audio/wav'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { IMPORT_ACCEPT } from './studio/codecs'
+import * as edit from './studio/edit'
+import { newTrack } from './studio/model'
+import { Studio } from './studio/studio'
+import { Arrange } from './ui/Arrange'
+import { Channel } from './ui/Channel'
+import { IconButton, Segments } from './ui/controls'
+import { CommandDialog, ExportDialog, MicrophoneDialog, TempoDialog, TrackDialog } from './ui/dialogs'
+import { formatBar, formatTime } from './ui/format'
+import { Home } from './ui/Home'
+import { ICON_STYLES, TrackIcon, type IconStyle } from './ui/icons'
+import { applyAppearance, loadAppearance, LOOKS, Mark, type Appearance, type LookName, type Theme } from './ui/look'
+import { Mix, Stage } from './ui/Mix'
+import { SessionContext, useFrame, useSession, type DialogName, type Session, type View } from './ui/session'
 
-const REPO = 'https://github.com/yanickimhof/melo-studios'
-const MAX_TAKES = 7 // plus the backing track: 8 tracks
-const MAX_MINUTES = 10
-
-type Activity = 'idle' | 'opening' | 'calibrating' | 'verifying' | 'recording' | 'playing' | 'exporting'
-
-const ms = (v: number) => `${v.toLocaleString('en', { maximumFractionDigits: 1 })} ms`
-
-function loadCalibration(key: string): Measurement | null {
-  try {
-    return JSON.parse(localStorage.getItem(`melo:calibration:${key}`) ?? 'null')
-  } catch {
-    return null
-  }
-}
-
-function saveCalibration(key: string, value: Measurement) {
-  try {
-    localStorage.setItem(`melo:calibration:${key}`, JSON.stringify(value))
-  } catch {
-    // Private browsing: the calibration simply lasts until the page is closed.
-  }
-}
-
-function download(data: BlobPart, type: string, name: string) {
-  const url = URL.createObjectURL(new Blob([data], { type }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
-}
+const MICROPHONE_KEY = 'melo:microphone'
 
 export function App() {
-  const engine = useRef<Engine | null>(null)
-  const stopRecording = useRef<(() => void) | null>(null)
-  const meter = useRef<HTMLDivElement>(null)
-  const playToken = useRef(0)
+  const [studio, setStudio] = useState<Studio | null>(null)
+  const [failure, setFailure] = useState('')
+  const [home, setHome] = useState(true)
+  const [appearance, setAppearance] = useState(loadAppearance)
+  const [message, setMessage] = useState('')
 
-  const [activity, setActivity] = useState<Activity>('idle')
-  const [error, setError] = useState('')
-  const [mode, setMode] = useState<LatencyMode>('interactive')
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
-  const [deviceId, setDeviceId] = useState('')
-  const [calibration, setCalibration] = useState<Measurement | null>(null)
-  // The browser may settle on a different delay each time audio starts.
-  const [fromEarlierSession, setFromEarlierSession] = useState(false)
-  const [verification, setVerification] = useState<Verification | null>(null)
-  const [backing, setBacking] = useState<{ buffer: AudioBuffer; name: string; bpm: number } | null>(null)
-  const [backingOn, setBackingOn] = useState(true)
-  const [takes, setTakes] = useState<Take[]>([])
-
-  useEffect(() => () => void engine.current?.close(), [])
-
-  const ready = engine.current !== null && activity !== 'opening'
-  const idle = activity === 'idle'
-
-  async function run(next: Activity, work: () => Promise<void>) {
-    setError('')
-    setActivity(next)
-    try {
-      await work()
-    } catch (e) {
-      const denied = e instanceof DOMException && e.name === 'NotAllowedError'
-      setError(denied ? 'Microphone access was denied. Allow it in your browser settings.' : (e as Error).message)
-    } finally {
-      setActivity('idle')
+  useEffect(() => applyAppearance(appearance), [appearance])
+  useEffect(() => {
+    let opened: Studio | undefined
+    let gone = false
+    Studio.create().then(
+      (s) => {
+        opened = s
+        if (gone) void s.dispose()
+        else setStudio(s)
+      },
+      (e: Error) => setFailure(e.message),
+    )
+    return () => {
+      gone = true
+      void opened?.dispose()
     }
-  }
-
-  const open = (nextMode = mode, nextDevice = deviceId) =>
-    run('opening', async () => {
-      const previousRate = engine.current?.ctx.sampleRate
-      await engine.current?.close()
-      engine.current = null
-      const e = await Engine.open(nextMode, nextDevice || undefined)
-      engine.current = e
-      e.onLevel = (peak) => {
-        if (meter.current) meter.current.style.transform = `scaleX(${Math.min(1, peak)})`
-      }
-      setMode(nextMode)
-      setDevices((await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'))
-      setDeviceId(e.track.getSettings().deviceId ?? '')
-      const saved = loadCalibration(e.setupKey)
-      setCalibration(saved)
-      setFromEarlierSession(saved !== null)
-      setVerification(null)
-      if (!backing || previousRate !== e.ctx.sampleRate) {
-        setBacking({ buffer: makeBacking(e.ctx), name: 'Melo loop (100 BPM)', bpm: 100 })
-      }
-      if (location.hash === '#debug') Object.assign(window, { melo: e })
-    })
-
-  const calibrate = () =>
-    run('calibrating', async () => {
-      const e = engine.current!
-      const result = await e.calibrate()
-      saveCalibration(e.setupKey, result)
-      setCalibration(result)
-      setFromEarlierSession(false)
-      setVerification(null)
-    })
-
-  const verify = () =>
-    run('verifying', async () => setVerification(await engine.current!.verify(calibration!.latencyMs)))
-
-  const importBacking = (file: File) =>
-    run('opening', async () => {
-      let buffer: AudioBuffer
-      try {
-        buffer = await engine.current!.ctx.decodeAudioData(await file.arrayBuffer())
-      } catch {
-        throw new Error('Your browser cannot read this audio file.')
-      }
-      if (buffer.duration > MAX_MINUTES * 60) throw new Error(`The track is longer than ${MAX_MINUTES} minutes.`)
-      setBacking({ buffer, name: file.name, bpm: 100 })
-    })
-
-  const record = () =>
-    run('recording', async () => {
-      const e = engine.current!
-      const compensationMs = calibration?.latencyMs ?? e.reportedLatencyMs
-      const session = e.recordTake(backing!.buffer, takes, compensationMs, backing!.bpm)
-      stopRecording.current = session.stop
-      const { samples, missing } = await session.result
-      stopRecording.current = null
-      setTakes((all) => {
-        const id = Math.max(0, ...all.map((t) => t.id)) + 1
-        return [...all, { id, name: `Take ${id}`, raw: samples, compensationMs, nudgeMs: 0, gain: 1, muted: false, missing }]
-      })
-    })
-
-  function togglePlay() {
-    const token = ++playToken.current
-    if (activity === 'playing') {
-      engine.current!.stopPlayback()
-      setActivity('idle')
-      return
-    }
-    setError('')
-    setActivity('playing')
-    engine.current!.playAll(backingOn ? backing!.buffer : null, takes, () => {
-      if (playToken.current === token) setActivity('idle')
-    })
-  }
-
-  const exportMix = () =>
-    run('exporting', async () => {
-      const mix = await engine.current!.renderMix(backingOn ? backing!.buffer : null, takes)
-      download(encodeWav([mix.getChannelData(0), mix.getChannelData(1)], mix.sampleRate), 'audio/wav', 'melo-mix.wav')
-    })
-
-  const exportTake = (take: Take) => {
-    const buffer = engine.current!.takeBuffer(take)
-    download(encodeWav([buffer.getChannelData(0)], buffer.sampleRate), 'audio/wav', `${take.name}.wav`)
-  }
-
-  const exportReport = () => {
-    const { ctx, track } = engine.current!
-    const report = {
-      date: new Date().toISOString(),
-      userAgent: navigator.userAgent,
-      input: track.label,
-      inputSettings: { ...track.getSettings(), deviceId: undefined, groupId: undefined },
-      mode,
-      sampleRate: ctx.sampleRate,
-      baseLatencyMs: ctx.baseLatency * 1000,
-      outputLatencyMs: (ctx.outputLatency || 0) * 1000,
-      targetMs: TARGET_MS,
-      calibration,
-      calibrationFromEarlierSession: fromEarlierSession,
-      verification,
-    }
-    download(JSON.stringify(report, null, 2), 'application/json', 'melo-latency.json')
-  }
-
-  const patch = (id: number, change: Partial<Take>) =>
-    setTakes((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t)))
+  }, [])
+  useEffect(() => {
+    if (!message) return
+    const timer = setTimeout(() => setMessage(''), 5000)
+    return () => clearTimeout(timer)
+  }, [message])
+  const goHome = useCallback(() => setHome(true), [])
 
   return (
-    <main>
-      <header>
-        <h1>Melo Studios</h1>
-        <p>Recording prototype: check that your take lands in time with the music.</p>
-      </header>
+    <>
+      {failure && (
+        <main className="home">
+          <h1>The studio could not start</h1>
+          <p>{failure}</p>
+          <p>Use a recent version of Chrome or Edge, and check that the browser may store data for this site.</p>
+        </main>
+      )}
+      {studio && home && <Home studio={studio} appearance={appearance} onOpen={() => setHome(false)} notify={setMessage} />}
+      {studio && !home && (
+        <Workspace studio={studio} appearance={appearance} setAppearance={setAppearance} notify={setMessage} goHome={goHome} />
+      )}
+      <div className={message ? 'toast shown' : 'toast'} role="status">{message}</div>
+    </>
+  )
+}
 
-      {error && <p className="error" role="alert">{error}</p>}
+function savedMicrophone(): string | undefined {
+  try {
+    return localStorage.getItem(MICROPHONE_KEY) ?? undefined
+  } catch {
+    return undefined
+  }
+}
 
-      <section>
-        <h2>1. Microphone</h2>
-        {!ready ? (
-          <>
-            <p>Use wired headphones. Bluetooth adds a long, variable delay.</p>
-            <button className="primary" disabled={!idle} onClick={() => open()}>
-              {activity === 'opening' ? 'Opening…' : 'Enable microphone'}
-            </button>
-          </>
-        ) : (
-          <div className="row">
-            <label>
-              Input
-              <select value={deviceId} disabled={!idle} onChange={(e) => open(mode, e.target.value)}>
-                {devices.map((d, i) => (
-                  <option key={d.deviceId} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Buffer
-              <select value={mode} disabled={!idle} onChange={(e) => open(e.target.value as LatencyMode)}>
-                <option value="interactive">Standard</option>
-                <option value="minimal">Minimal (may crackle)</option>
-              </select>
-            </label>
-            <div className="meter" aria-hidden="true"><div ref={meter} /></div>
+interface WorkspaceProps {
+  studio: Studio
+  appearance: Appearance
+  setAppearance: (appearance: Appearance) => void
+  notify: (message: string) => void
+  goHome: () => void
+}
+
+function Workspace({ studio, appearance, setAppearance, notify, goHome }: WorkspaceProps) {
+  const state = useSyncExternalStore(studio.subscribe, () => studio.state)
+  const { project, recordingTrackId } = state
+  const [view, setView] = useState<View>('arrange')
+  const [dialog, setDialog] = useState<DialogName | null>(null)
+  const [selection, setSelection] = useState<{ trackId?: string; clipIds: string[] }>({ clipIds: [] })
+  const [armed, setArmed] = useState<string>()
+  const picker = useRef<HTMLInputElement>(null)
+  const starting = useRef(false)
+
+  const session = useMemo<Session>(() => {
+    const track = project.tracks.find((t) => t.id === selection.trackId) ?? project.tracks[0]
+    // Edits and undo can remove clips that were selected.
+    const existing = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.id)))
+    const clipIds = selection.clipIds.filter((id) => existing.has(id))
+    const armedId = project.tracks.some((t) => t.id === armed) ? armed : undefined
+
+    const select = (trackId: string | undefined, ids: string[] = []) => setSelection({ trackId, clipIds: ids })
+    const attempt = (work: () => unknown) => {
+      Promise.resolve().then(work).catch((e: unknown) => {
+        const denied = e instanceof DOMException && e.name === 'NotAllowedError'
+        notify(denied ? 'Microphone access was denied. Allow it in your browser settings.' : (e as Error).message)
+      })
+    }
+    const openMicrophone = async (deviceId?: string) => {
+      const wanted = deviceId ?? savedMicrophone()
+      try {
+        await studio.openMicrophone(wanted)
+      } catch (e) {
+        // The microphone used last time may be unplugged: fall back to the default one.
+        if (deviceId || !wanted || !(e instanceof DOMException) || e.name === 'NotAllowedError') throw e
+        await studio.openMicrophone()
+      }
+      if (deviceId) {
+        try {
+          localStorage.setItem(MICROPHONE_KEY, deviceId)
+        } catch {
+          // Private browsing: the choice lasts until the page closes.
+        }
+      }
+    }
+    const createTrack = (name: string) => {
+      const added = newTrack(name, studio.project.tracks.length)
+      studio.edit((p) => edit.addTrack(p, added))
+      select(added.id)
+      setArmed(added.id)
+      return added.id
+    }
+
+    return {
+      studio, state, appearance, view, track, armedId, clipIds,
+      setView, setDialog, setAppearance, select, notify, attempt, openMicrophone, goHome,
+      arm: (id) => {
+        setArmed(armedId === id ? undefined : id)
+        select(id)
+      },
+      togglePlay: () => attempt(() => (studio.state.playing ? studio.stop() : studio.play())),
+      record: () => attempt(async () => {
+        if (studio.state.recordingTrackId) return studio.stop()
+        // The browser may be asking for permission: a second click must not start a second take.
+        if (starting.current) return
+        starting.current = true
+        try {
+          const target = armedId ?? track?.id ?? createTrack('Voice')
+          setArmed(target)
+          select(target)
+          if (!studio.state.microphone) await openMicrophone()
+          await studio.record(target, { countInBars: 1 })
+          if (!studio.state.calibration) notify('Recording. For exact timing, measure the delay in the microphone settings.')
+        } finally {
+          starting.current = false
+        }
+      }),
+      addTrack: () => attempt(() => createTrack(studio.project.tracks.length ? `Track ${studio.project.tracks.length + 1}` : 'Voice')),
+      removeTrack: (id) => studio.edit((p) => edit.removeTrack(p, id)),
+      pickFiles: () => picker.current!.click(),
+      importFiles: (files) => attempt(async () => {
+        if (!files.length) return
+        const empty = studio.project.tracks.length === 0
+        const { imported, failed } = await studio.importFiles(files)
+        if (empty && imported === 1) {
+          // One song in an empty project: get ready to sing over it.
+          const id = createTrack('Voice')
+          studio.edit((p) => edit.reorderTrack(p, id, 0))
+          notify('Your song is ready. Press Record to sing over it.')
+        } else if (imported) {
+          notify(imported === 1 ? '1 file imported.' : `${imported} files imported.`)
+        }
+        if (failed.length) notify(`${failed[0].name}: ${failed[0].reason}${failed.length > 1 ? ` (${failed.length - 1} more failed)` : ''}`)
+      }),
+      splitClips: () => {
+        const at = studio.position
+        const ids = clipIds.length ? clipIds : (track?.clips.map((c) => c.id) ?? [])
+        studio.edit((p) => edit.splitClips(p, ids, at))
+      },
+      duplicateClips: () => attempt(() => studio.edit((p) => edit.duplicateClips(p, clipIds))),
+      removeClips: () => studio.edit((p) => (clipIds.length ? edit.removeClips(p, clipIds) : p)),
+      toggleLoop: () => studio.edit((p) => ({ ...p, loop: { ...p.loop, on: !p.loop.on } })),
+    }
+  }, [studio, state, project, appearance, view, selection, armed, setAppearance, notify, goHome])
+
+  useEffect(() => {
+    if (state.recovered) notify('A take from an interrupted session was recovered.')
+  }, [state.recovered, notify])
+
+  const shortcuts = useRef<(e: KeyboardEvent) => void>(() => {})
+  shortcuts.current = (e) => {
+    const target = e.target as HTMLElement
+    if (dialog || (/INPUT|SELECT|TEXTAREA/.test(target.tagName) && (target as HTMLInputElement).type !== 'range')) return
+    const { track } = session
+    const key = e.key.toLowerCase()
+    const toggle = (field: 'muted' | 'solo') => () =>
+      track && studio.edit((p) => edit.updateTrack(p, track.id, { [field]: !track[field] }))
+    const action = e.metaKey || e.ctrlKey
+      ? ({ z: () => (e.shiftKey ? studio.redo() : studio.undo()), y: () => studio.redo(), d: session.duplicateClips, e: () => setDialog('export'), k: () => setDialog('commands') } as Record<string, () => void>)[key]
+      : e.altKey ? undefined : ({
+          ' ': session.togglePlay, r: session.record, l: session.toggleLoop, t: session.splitClips,
+          k: () => studio.setMetronome(!state.metronome), m: toggle('muted'), s: toggle('solo'),
+          backspace: session.removeClips, delete: session.removeClips, home: () => studio.seek(0),
+          1: () => setView('arrange'), 2: () => setView('mix'), 3: () => setView('stage'),
+        } as Record<string, () => void>)[key]
+    if (!action || (e.repeat && key === ' ')) return
+    e.preventDefault()
+    action()
+  }
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => shortcuts.current(e)
+    // Space always means play, even just after a click on a button.
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ' && (e.target as HTMLElement).tagName === 'BUTTON' && !(e.target as HTMLElement).closest('dialog')) e.preventDefault()
+    }
+    addEventListener('keydown', onKeyDown)
+    addEventListener('keyup', onKeyUp)
+    return () => {
+      removeEventListener('keydown', onKeyDown)
+      removeEventListener('keyup', onKeyUp)
+    }
+  }, [])
+  useEffect(() => {
+    // Closing the page would cut the take short.
+    if (!recordingTrackId) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    addEventListener('beforeunload', warn)
+    return () => removeEventListener('beforeunload', warn)
+  }, [recordingTrackId])
+
+  const close = () => setDialog(null)
+  return (
+    <SessionContext value={session}>
+      <div
+        className="studio"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          session.importFiles([...e.dataTransfer.files])
+        }}
+      >
+        <TopBar />
+        {state.problem && (
+          <div className="problem" role="alert">
+            <span>{state.problem}</span>
+            <button className="button small" onClick={() => studio.dismissProblem()}>Dismiss</button>
           </div>
         )}
-      </section>
+        <main className="workspace">
+          {project.tracks.length === 0 ? <EmptyProject /> : view === 'arrange' ? <Arrange /> : view === 'mix' ? <Mix /> : <Stage />}
+          <TransportBar />
+        </main>
+        <Channel />
+      </div>
+      <input
+        ref={picker} type="file" accept={IMPORT_ACCEPT} multiple hidden aria-label="Audio files"
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])]
+          e.target.value = ''
+          session.importFiles(files)
+        }}
+      />
+      {dialog === 'export' && <ExportDialog onClose={close} />}
+      {dialog === 'microphone' && <MicrophoneDialog onClose={close} />}
+      {dialog === 'tempo' && <TempoDialog onClose={close} />}
+      {dialog === 'track' && <TrackDialog onClose={close} />}
+      {dialog === 'commands' && <CommandDialog onClose={close} />}
+    </SessionContext>
+  )
+}
 
-      {ready && (
-        <>
-          <section>
-            <h2>2. Calibration</h2>
-            <p>
-              Hold one earcup against the microphone, or use your speakers. You will hear short sounds for a few
-              seconds.
-            </p>
-            <div className="row">
-              <button className={calibration && !fromEarlierSession ? '' : 'primary'} disabled={!idle} onClick={calibrate}>
-                {activity === 'calibrating' ? 'Measuring…' : calibration ? 'Recalibrate' : 'Calibrate'}
-              </button>
-              <button disabled={!idle || !calibration} onClick={verify}>
-                {activity === 'verifying' ? 'Checking (15 s)…' : 'Check alignment'}
-              </button>
-              <button disabled={!idle || !calibration} onClick={exportReport}>Download report</button>
-            </div>
-            <dl>
-              <div>
-                <dt>Measured delay</dt>
-                <dd data-testid="latency">{calibration ? ms(calibration.latencyMs) : 'Not measured'}</dd>
-              </div>
-              <div>
-                <dt>Spread</dt>
-                <dd>{calibration ? ms(calibration.spreadMs) : '–'}</dd>
-              </div>
-              <div>
-                <dt>Largest error after correction</dt>
-                <dd data-testid="verification" className={verification ? (verification.passed ? 'good' : 'bad') : ''}>
-                  {verification
-                    ? `${ms(verification.maxErrorMs)} (${verification.passed ? 'on target' : `target: under ${TARGET_MS} ms`})`
-                    : 'Not checked'}
-                </dd>
-              </div>
-            </dl>
-            {fromEarlierSession && (
-              <p className="note">
-                This measurement comes from an earlier session. The delay can change each time audio starts, so
-                recalibrate before recording.
-              </p>
-            )}
-            {calibration && !fromEarlierSession && calibration.spreadMs >= TARGET_MS && (
-              <p className="bad">The delay changed during the measurement. Recalibrate to confirm the value.</p>
-            )}
-          </section>
+function EmptyProject() {
+  const { record, pickFiles, appearance } = useSession()
+  return (
+    <div className="empty">
+      <h1>Start with your voice, or with a song</h1>
+      <div className="home-actions">
+        <button className="button main" onClick={record}><TrackIcon name="voice" style={appearance.icons} />Record your voice</button>
+        <button className="button" onClick={pickFiles}><TrackIcon name="audio" style={appearance.icons} />Import a song</button>
+      </div>
+      <p className="quiet">You can also drop audio files here.</p>
+    </div>
+  )
+}
 
-          <section>
-            <h2>3. Recording</h2>
-            {!calibration && (
-              <p className="note">
-                Without calibration, the correction relies on the browser's own estimate
-                ({ms(engine.current!.reportedLatencyMs)}), which is often inaccurate.
-              </p>
-            )}
-            <div className="row">
-              {activity === 'recording' ? (
-                <button className="record" onClick={() => stopRecording.current?.()}>Stop recording</button>
-              ) : (
-                <button className="record" disabled={!idle || takes.length >= MAX_TAKES} onClick={record}>
-                  Record a take
-                </button>
-              )}
-              <button disabled={!idle && activity !== 'playing'} onClick={togglePlay}>
-                {activity === 'playing' ? 'Stop' : 'Play all'}
-              </button>
-              <button disabled={!idle} onClick={exportMix}>Export mix (WAV)</button>
-            </div>
-            <p className="note">Four count-in clicks play before the take. Takes are kept in memory only: export them before closing the page.</p>
+const SAVING = { saved: 'Saved on this device', saving: 'Saving…', failed: 'Not saved' }
 
-            <ul className="tracks">
-              <li>
-                <strong>{backing?.name}</strong>
-                <label><input type="checkbox" checked={backingOn} disabled={!idle} onChange={(e) => setBackingOn(e.target.checked)} /> Include in mix</label>
-                <label className="file">
-                  Import a track
-                  <input
-                    type="file" accept="audio/*" disabled={!idle}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      e.target.value = ''
-                      if (file) void importBacking(file)
-                    }}
-                  />
-                </label>
-              </li>
-              {takes.map((t) => (
-                <li key={t.id} data-testid="take">
-                  <strong>{t.name}</strong>
-                  <label><input type="checkbox" checked={!t.muted} disabled={!idle} onChange={(e) => patch(t.id, { muted: !e.target.checked })} /> Audible</label>
-                  <label>Volume <input type="range" min="0" max="2" step="0.05" value={t.gain} disabled={!idle} onChange={(e) => patch(t.id, { gain: +e.target.value })} /></label>
-                  <label>
-                    Move earlier (ms)
-                    <input type="number" min="-200" max="200" value={t.nudgeMs} disabled={!idle} onChange={(e) => patch(t.id, { nudgeMs: Math.max(-200, Math.min(200, +e.target.value || 0)) })} />
-                  </label>
-                  <button disabled={!idle} onClick={() => exportTake(t)}>WAV</button>
-                  <button disabled={!idle} onClick={() => setTakes((all) => all.filter((x) => x.id !== t.id))}>Delete</button>
-                  {t.missing > 0 && <span className="bad">Microphone signal dropped out during the take</span>}
-                </li>
-              ))}
-            </ul>
-          </section>
-        </>
+function TopBar() {
+  const { studio, state, view, setView, setDialog, goHome, attempt, appearance } = useSession()
+  const { project } = state
+  const busy = state.recordingTrackId !== null
+  return (
+    <header className="top-bar">
+      <div className="identity">
+        <button
+          className="home-button" aria-label="Projects" title="Projects" disabled={busy}
+          onClick={() => attempt(async () => { await studio.stop(); goHome() })}
+        >
+          <Mark look={appearance.look} />
+        </button>
+        <input
+          key={project.id + project.name} className="project-name" defaultValue={project.name} aria-label="Project name" maxLength={200} spellCheck={false}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+          onBlur={(e) => {
+            const name = e.target.value.trim()
+            if (!name) e.target.value = project.name
+            else if (name !== project.name) studio.edit((p) => ({ ...p, name }))
+          }}
+        />
+        <span className="quiet saving" role="status">{SAVING[state.saving]}</span>
+      </div>
+      <Segments<View> label="View" value={view} onChange={setView} options={[['arrange', 'Arrange'], ['mix', 'Mix'], ['stage', 'Stage']]} />
+      <div className="actions">
+        <IconButton icon="undo" label="Undo" shortcut="⌘Z" disabled={!state.canUndo || busy} onClick={() => studio.undo()} />
+        <IconButton icon="redo" label="Redo" shortcut="⇧⌘Z" disabled={!state.canRedo || busy} onClick={() => studio.redo()} />
+        <Menu />
+        <button className="button main" disabled={busy || !project.tracks.length} onClick={() => setDialog('export')}>Export</button>
+      </div>
+    </header>
+  )
+}
+
+/** Everything that is not needed all the time. */
+function Menu() {
+  const { state, appearance, setAppearance, setDialog, pickFiles } = useSession()
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const outside = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    addEventListener('pointerdown', outside)
+    addEventListener('keydown', escape)
+    return () => {
+      removeEventListener('pointerdown', outside)
+      removeEventListener('keydown', escape)
+    }
+  }, [open])
+  const item = (label: string, hint: string, run: () => void, disabled = false) => (
+    <button className="item" disabled={disabled} onClick={() => { setOpen(false); run() }}>
+      <span>{label}</span><span className="quiet">{hint}</span>
+    </button>
+  )
+  return (
+    <div className="menu" ref={box}>
+      <IconButton icon="more" label="Menu" pressed={open} onClick={() => setOpen(!open)} />
+      {open && (
+        <div className="menu-panel" role="group" aria-label="Menu">
+          {item('Import audio', '', pickFiles, state.recordingTrackId !== null)}
+          {item('Microphone', state.microphone ? 'Ready' : '', () => setDialog('microphone'))}
+          {item('Tempo', `${Math.round(state.project.tempo * 10) / 10} BPM`, () => setDialog('tempo'))}
+          {item('All commands', '⌘K', () => setDialog('commands'))}
+          <hr />
+          <Segments<Theme>
+            label="Day or night" value={appearance.theme} options={[['light', 'Day'], ['dark', 'Night']]}
+            onChange={(theme) => setAppearance({ ...appearance, theme })}
+          />
+          <div className="looks" role="group" aria-label="Look">
+            {(Object.keys(LOOKS) as LookName[]).map((look) => (
+              <button key={look} aria-pressed={appearance.look === look} onClick={() => setAppearance({ ...appearance, look })}>
+                <Mark look={look} />{LOOKS[look].label}
+              </button>
+            ))}
+          </div>
+          <div className="segments icon-styles" role="group" aria-label="Track icons">
+            {(Object.keys(ICON_STYLES) as IconStyle[]).map((icons) => (
+              <button
+                key={icons} aria-label={ICON_STYLES[icons]} title={`${ICON_STYLES[icons]} icons`} aria-pressed={appearance.icons === icons}
+                onClick={() => setAppearance({ ...appearance, icons })}
+              >
+                <TrackIcon name="voice" style={icons} />
+              </button>
+            ))}
+          </div>
+        </div>
       )}
+    </div>
+  )
+}
 
-      <footer>
-        <h2>About</h2>
-        <p>
-          Melo Studios is a free, open source music studio built by its community. Your recordings stay on your device:
-          no account, no ads.
-        </p>
-        <p>
-          <a href={REPO}>Source code</a> · <a href={`${REPO}/blob/main/CONTRIBUTING.md`}>Get involved</a> ·{' '}
-          <a href={`${REPO}/issues`}>Report a problem</a> · <a href={`${REPO}/blob/main/LICENSE`}>MPL 2.0 license</a> ·{' '}
-          <a href="./third-party-licenses.txt">Third-party licenses</a>
-        </p>
-      </footer>
-    </main>
+function TransportBar() {
+  const { studio, state, togglePlay, record, toggleLoop } = useSession()
+  const { project, playing, recordingTrackId } = state
+  const [inBars, setInBars] = useState(false)
+  const clock = useRef<HTMLButtonElement>(null)
+  useFrame(() => {
+    const { position } = studio
+    const text = inBars ? formatBar(position, project.tempo, project.beatsPerBar) : formatTime(position)
+    if (clock.current && clock.current.textContent !== text) clock.current.textContent = text
+  })
+  return (
+    <div className="transport" role="toolbar" aria-label="Transport">
+      <IconButton icon="start" label="Back to start" shortcut="Home" disabled={recordingTrackId !== null} onClick={() => studio.seek(0)} />
+      <IconButton className="play" icon={playing ? 'pause' : 'play'} label={playing ? 'Pause' : 'Play'} shortcut="Space" onClick={togglePlay} />
+      <IconButton className="record" icon="record" label={recordingTrackId ? 'Stop recording' : 'Record'} shortcut="R" pressed={recordingTrackId !== null} onClick={record} />
+      <button ref={clock} className="clock" title={inBars ? 'Bars and beats. Click for time.' : 'Time. Click for bars and beats.'} onClick={() => setInBars(!inBars)}>0:00.0</button>
+      <IconButton icon="loop" label="Loop" shortcut="L" pressed={project.loop.on} onClick={toggleLoop} />
+      <IconButton icon="metronome" label="Metronome" shortcut="K" pressed={state.metronome} onClick={() => studio.setMetronome(!state.metronome)} />
+    </div>
   )
 }

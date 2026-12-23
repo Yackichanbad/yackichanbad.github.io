@@ -285,9 +285,12 @@ export class Studio {
     this.set({ inputChannel })
   }
 
-  /** Peak level of one channel of the microphone, to help find the right one. */
-  inputLevel(channel: number): number {
-    return this.mic?.level(channel) ?? 0
+  /** Peak level of the microphone, or of one of its channels to help find the right one. */
+  inputLevel(channel: InputChannel = this.current.inputChannel): number {
+    const { mic } = this
+    if (!mic) return 0
+    if (channel !== null) return mic.level(channel)
+    return Math.max(...Array.from({ length: mic.channels }, (_, i) => mic.level(i)))
   }
 
   /**

@@ -18,8 +18,6 @@ class Recorder extends AudioWorkletProcessor {
   constructor() {
     super()
     this.reset()
-    this.peak = 0
-    this.blocks = 0
     this.zeros = 0
     this.silenceShare = 0
     this.heard = false
@@ -74,11 +72,6 @@ class Recorder extends AudioWorkletProcessor {
     const frames = input ? input.length : 128
 
     if (input) this.watchForSlips(input)
-    if (input) for (const v of input) this.peak = Math.max(this.peak, Math.abs(v))
-    if (++this.blocks % 16 === 0) {
-      this.port.postMessage({ type: 'level', peak: this.peak })
-      this.peak = 0
-    }
 
     if (this.active) {
       for (let i = 0; i < frames; i++) {

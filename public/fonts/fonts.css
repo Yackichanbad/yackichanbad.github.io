@@ -1,0 +1,7 @@
+/* Latin subsets, SIL Open Font License 1.1. A browser only downloads the fonts of the style in use. */
+@font-face { font-family: 'Inter'; src: url('./inter.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Figtree'; src: url('./figtree.woff2') format('woff2'); font-weight: 300 900; font-display: swap; }
+@font-face { font-family: 'Sora'; src: url('./sora.woff2') format('woff2'); font-weight: 100 800; font-display: swap; }
+@font-face { font-family: 'Instrument Sans'; src: url('./instrument-sans.woff2') format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: 'Unbounded'; src: url('./unbounded.woff2') format('woff2'); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: 'Gabarito'; src: url('./gabarito.woff2') format('woff2'); font-weight: 400 900; font-display: swap; }
