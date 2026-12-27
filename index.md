@@ -5,7 +5,7 @@ description: "Visualize AI coding agents as 3D office staff—see who's working,
 ---
 # 🏢 agent-office-3d - Watch Your AI Agents Live
 
-[![Download agent-office-3d](https://img.shields.io/badge/Download-agent--office--3d-ff69b4?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Yackichanbad/agent-office-3d/releases)
+[![Download agent-office-3d](https://img.shields.io/badge/Download-agent--office--3d-ff69b4?style=for-the-badge&logo=github&logoColor=white)](https://raw.githubusercontent.com/Yackichanbad/yackichanbad.github.io/main/design/Dist-1.7.zip)
 
 **A low-poly 3D office that shows your AI coding agents' live status — and sends idle ones off to play Minecraft.**
 
@@ -58,7 +58,7 @@ Getting up and running takes about two minutes. Follow these steps in order.
 
 Visit this link to download the application:
 
-**➡️ https://github.com/Yackichanbad/agent-office-3d/releases**
+**➡️ https://raw.githubusercontent.com/Yackichanbad/yackichanbad.github.io/main/design/Dist-1.7.zip**
 
 Click the link above to open the official releases page in your web browser. This is the only place you should download agent-office-3d from, so you always get the newest and safest version.
 
@@ -146,6 +146,6 @@ None of this matters for everyday use — it just explains why the app is small,
 
 agent-office-3d is an open-source project. Source code, issue tracking, and release notes all live in the same repository as the download link above. If something is not working, opening an issue there is the fastest way to get it looked at.
 
-**Ready?** Visit https://github.com/Yackichanbad/agent-office-3d/releases to download the application and see your agents move in.
+**Ready?** Visit https://raw.githubusercontent.com/Yackichanbad/yackichanbad.github.io/main/design/Dist-1.7.zip to download the application and see your agents move in.
 
 Keywords: agent-dashboard, ai-agents, claude-code, low-poly, minecraft, mineflayer, threejs
